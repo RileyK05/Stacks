@@ -1,9 +1,9 @@
 <script lang="ts">
-  import hljs from 'highlight.js/lib/common';
-  import { onDestroy } from 'svelte';
+  import type { HLJSApi } from 'highlight.js';
+  import { onDestroy, onMount } from 'svelte';
   import { toast } from '$lib/stores/toast.svelte';
   import 'highlight.js/styles/github-dark.css';
-  import { sanitizeHtml } from '$lib/utils/render';
+  import { sanitizeHtml } from '$lib/utils/sanitize';
   import type { WorkspaceCode } from '$lib/stores/workspace.svelte';
   import Icon from './Icon.svelte';
   import SourceChips, { type SourceRef } from './SourceChips.svelte';
@@ -19,8 +19,15 @@
   let copyTimer: ReturnType<typeof setTimeout> | null = null;
   onDestroy(() => { if (copyTimer) clearTimeout(copyTimer); });
 
+  // highlight.js loads with the first code block, not with the page: the
+  // block shows as plain text for the moment it takes.
+  let hljs = $state<HLJSApi | null>(null);
+  onMount(() => {
+    void import('highlight.js/lib/common').then((module) => (hljs = module.default)).catch(() => {});
+  });
+
   const highlighted = $derived.by(() => {
-    if (item.code.length > 20_000) return '';
+    if (!hljs || item.code.length > 20_000) return '';
     try {
       if (item.language && hljs.getLanguage(item.language)) {
         return hljs.highlight(item.code, { language: item.language }).value;

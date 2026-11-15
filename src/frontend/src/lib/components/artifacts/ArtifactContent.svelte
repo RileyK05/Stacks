@@ -14,7 +14,6 @@
     SheetContent,
     SlidesContent
   } from '$lib/stores/artifact.svelte';
-  import DocEditor from './DocEditor.svelte';
   import FlashcardsArtifact from './FlashcardsArtifact.svelte';
   import QuizArtifact from './QuizArtifact.svelte';
   import type { PracticeContext } from '$lib/stores/practice.svelte';
@@ -52,6 +51,10 @@
     currentSlide = $bindable(0)
   }: Props = $props();
 
+  // The editor (tiptap, ProseMirror, KaTeX) is the largest code on the
+  // course page; load it only when a document is opened for editing.
+  const loadDocEditor = () => import('./DocEditor.svelte');
+
   const doc = $derived(content as unknown as DocContent);
   const code = $derived(content as unknown as CodeContent);
   const chart = $derived(content as unknown as ChartContent);
@@ -59,15 +62,21 @@
 
 {#if kind === 'doc'}
   {#if editable}
-    <DocEditor
-      markdown={doc.markdown}
-      onchange={(markdown) => {
-        doc.markdown = markdown;
-        onchange();
-      }}
-      {oncite}
-      {onsection}
-    />
+    {#await loadDocEditor()}
+      <p class="text-sm text-subtle">Opening the editor…</p>
+    {:then { default: DocEditor }}
+      <DocEditor
+        markdown={doc.markdown}
+        onchange={(markdown) => {
+          doc.markdown = markdown;
+          onchange();
+        }}
+        {oncite}
+        {onsection}
+      />
+    {:catch}
+      <p class="text-sm text-danger-text">Could not open the editor. Reload Stacks and try again.</p>
+    {/await}
   {:else if doc.markdown.trim()}
     <RichText text={doc.markdown} class="text-[15px] sm:prose-base" />
   {:else}

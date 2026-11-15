@@ -252,9 +252,16 @@ class UnknownCitationError(ValueError):
     """Content cites a number that has no source."""
 
 
+_SOURCE_WORD = re.compile(r"\b(Source|source)\s+(\d+)\b")
+
+
 def renumber(content: Any, mapping: Mapping[int, int]) -> Any:
     """Rewrite every citation number through `mapping`; a number it does
-    not cover raises UnknownCitationError (never silently kept)."""
+    not cover raises UnknownCitationError (never silently kept).
+
+    "Source 23" in an explanation is the same number as [23]. Bracket
+    markers are required; a source-word that is not in the mapping is
+    left alone, because it may be ordinary prose (R6-NEW-n)."""
 
     def lookup(number: int) -> int:
         if number not in mapping:
@@ -266,7 +273,16 @@ def renumber(content: Any, mapping: Mapping[int, int]) -> Any:
             numbers = [lookup(n) for n in marker_numbers(match.group(1))]
             return "[" + ", ".join(str(n) for n in dict.fromkeys(numbers)) + "]"
 
-        return prose_transform(value, lambda prose: CITATION_RE.sub(replace, prose))
+        def source_word(match: re.Match[str]) -> str:
+            number = int(match.group(2))
+            if number not in mapping:
+                return match.group(0)
+            return f"{match.group(1)} {mapping[number]}"
+
+        def rewrite(prose: str) -> str:
+            return _SOURCE_WORD.sub(source_word, CITATION_RE.sub(replace, prose))
+
+        return prose_transform(value, rewrite)
 
     def numbers(values: list[int]) -> list[int]:
         return list(dict.fromkeys(lookup(n) for n in values))

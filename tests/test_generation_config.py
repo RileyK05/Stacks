@@ -14,7 +14,7 @@ from src.backend.common.schemas.base import KNOWN_GENERATION_TASKS
 def test_generation_policy_loads_all_known_tasks_and_operation_bounds() -> None:
     policy = load_generation_policy()
 
-    assert policy.version == "1"
+    assert policy.version == "2"
     assert policy.max_calls == 8
     assert policy.max_http_requests == 16
     assert policy.max_elapsed_seconds == 600
@@ -22,6 +22,9 @@ def test_generation_policy_loads_all_known_tasks_and_operation_bounds() -> None:
     assert set(policy.tasks) == KNOWN_GENERATION_TASKS
     assert policy.tasks["tutor_answer"] == GenerationTask(
         desired_output_tokens=2048, max_recoveries=2, reasoning_multiplier=6
+    )
+    assert policy.tasks["browser_agent"] == GenerationTask(
+        desired_output_tokens=512, max_recoveries=1
     )
     assert policy.tasks["artifact_generation"].desired_output_tokens == 16384
     assert policy.tasks["ocr"].max_recoveries == 1

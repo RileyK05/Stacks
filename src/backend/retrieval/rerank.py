@@ -16,6 +16,7 @@ from dataclasses import replace
 from src.backend.common import provider
 from src.backend.rag.config import load_policy as load_passage_policy
 from src.backend.rag.segment import windows
+from src.backend.retrieval import route
 from src.backend.retrieval.config import RerankPolicy, load_rerank_policy
 from src.backend.retrieval.funnel import LABEL, Candidate
 
@@ -34,7 +35,14 @@ def select_for_generation(
     policy: RerankPolicy | None = None,
     *,
     meta: dict[str, object] | None = None,
+    require_relevance: bool = False,
+    addressed: bool = False,
 ) -> tuple[Candidate, ...]:
+    """`require_relevance` applies the policy's relevance gate: raise
+    NothingAboveFloorError when the best candidate scores below
+    `relevance_floor`. Only the tutor's answer path asks for it; an edit or
+    a critique has other material to work from. `addressed` says retrieval
+    already resolved an address in the question (`addressed_by_route`)."""
     policy = policy or load_rerank_policy()
     candidates = bound_passages(candidates)
     anchors = tuple(c for c in candidates if not c.context_for)
@@ -45,10 +53,20 @@ def select_for_generation(
     # only subject to the token budget in _with_context (plan Phase 1).
     pinned = tuple(c for c in anchors if LABEL in c.layers)
     rest = tuple(c for c in anchors if LABEL not in c.layers)
+    gated = (
+        require_relevance
+        and policy.relevance_floor is not None
+        and not pinned
+        and not addressed
+        and not _addressed(question)
+    )
     if policy.mode == "score":
-        return _select_scored(question, pinned, rest, context, policy, meta)
+        return _select_scored(
+            question, pinned, rest, context, policy, meta, gated=gated
+        )
     slots = max(0, policy.generation_k - len(pinned))
-    if not policy.enabled or len(rest) <= 1:
+    # One candidate needs no ordering, but the gate still has to score it.
+    if not policy.enabled or not rest or (len(rest) == 1 and not gated):
         chosen = pinned + rest[:slots]
         _record_meta(meta, policy, "top_k", kept=len(chosen), dropped=0)
         return _with_context(chosen, context)
@@ -67,15 +85,58 @@ def select_for_generation(
         chosen = pinned + rest[:slots]
         _record_meta(meta, policy, "top_k", kept=len(chosen), dropped=0)
         return _with_context(chosen, context)
+    best = max(float(score) for score in scores)
+    _check_relevance(best, policy, meta, gated=gated, mode="top_k", pool=len(rest))
     ranked = sorted(
         zip(scores, range(len(rest)), rest, strict=True),
         key=lambda item: (-item[0], item[1]),
     )
     chosen = pinned + tuple(candidate for _score, _i, candidate in ranked[:slots])
     _record_meta(
-        meta, policy, "top_k", kept=len(chosen), dropped=max(0, len(rest) - slots)
+        meta,
+        policy,
+        "top_k",
+        kept=len(chosen),
+        dropped=max(0, len(rest) - slots),
+        best=best,
     )
     return _with_context(chosen, context)
+
+
+def addressed_by_route(route_info: dict[str, object]) -> bool:
+    """Whether retrieval resolved a named author to a reading ("the Fraga
+    reading"). Like a week, that is evidence the question is about the
+    course, which the encoder cannot see in task wording."""
+    return route_info.get("author_filter") == "matched"
+
+
+def _addressed(question: str) -> bool:
+    """A question that names a week or a numbered label points at the course
+    material by itself. The cross-encoder judges whether a passage answers
+    a question, so it scores task wording ("Summarize the Week 4 readings")
+    as low as an off-topic question; the gate must not refuse those."""
+    addresses = route.parse_addresses(question)
+    return bool(addresses.weeks or addresses.labels)
+
+
+def _check_relevance(
+    best: float,
+    policy: RerankPolicy,
+    meta: dict[str, object] | None,
+    *,
+    gated: bool,
+    mode: str,
+    pool: int,
+) -> None:
+    if not gated or policy.relevance_floor is None:
+        return
+    if best >= policy.relevance_floor:
+        return
+    _record_meta(meta, policy, mode, kept=0, dropped=pool, best=best)
+    raise NothingAboveFloorError(
+        f"best passage scored {best:.2f}, below the relevance floor "
+        f"{policy.relevance_floor:.2f}"
+    )
 
 
 def _select_scored(
@@ -85,6 +146,8 @@ def _select_scored(
     context: tuple[Candidate, ...],
     policy: RerankPolicy,
     meta: dict[str, object] | None,
+    *,
+    gated: bool = False,
 ) -> tuple[Candidate, ...]:
     """Score mode: score the whole pool and keep what clears the floor
     (absolute `min_score` and within `max_drop` of the best). Pins are always
@@ -121,14 +184,28 @@ def _select_scored(
         )
         return _with_context(chosen, context)
     best = max(float(score) for score in scores)
+    _check_relevance(best, policy, meta, gated=gated, mode="score", pool=len(rest))
     floor = max(policy.min_score, best - policy.max_drop)
     ranked = sorted(
         zip(scores, range(len(rest)), rest, strict=True),
         key=lambda item: (-item[0], item[1]),
     )
-    kept = [candidate for score, _i, candidate in ranked if float(score) >= floor]
+    # The floor decides relevance; generation_k still caps how much a small
+    # model is asked to read. An uncapped pool would put the whole course
+    # in the prompt (R6-NEW-l).
+    slots = max(0, policy.generation_k - len(pinned))
+    kept = [candidate for score, _i, candidate in ranked if float(score) >= floor][
+        :slots
+    ]
     chosen = pinned + tuple(kept)
-    _record_meta(meta, policy, "score", kept=len(chosen), dropped=len(rest) - len(kept))
+    _record_meta(
+        meta,
+        policy,
+        "score",
+        kept=len(chosen),
+        dropped=len(rest) - len(kept),
+        best=best,
+    )
     if not chosen:
         raise NothingAboveFloorError("no passage scored above the relevance floor")
     return _with_context(chosen, context)
@@ -141,6 +218,7 @@ def _record_meta(
     *,
     kept: int,
     dropped: int,
+    best: float | None = None,
 ) -> None:
     if meta is None:
         return
@@ -150,6 +228,8 @@ def _record_meta(
         dropped=dropped,
         min_score=policy.min_score,
         max_drop=policy.max_drop,
+        relevance_floor=policy.relevance_floor,
+        best_score=round(best, 4) if best is not None else None,
     )
 
 

@@ -4,11 +4,6 @@
 -- Every indexed chunk vector for a course under one embedding model.
 -- Scoring happens in numpy (a course's vectors fit in memory).
 SELECT chunk.chunk_id,
-       chunk.source_id,
-       chunk.locator_id,
-       chunk.chunk_index,
-       chunk.text,
-       emb.model,
        emb.dimension,
        emb.embedding
 FROM chunk_embeddings AS emb
@@ -44,10 +39,18 @@ WHERE course_id = :course_id
   AND model = :model;
 
 -- name: course_graph_edges
+-- With :source_ids, only edges between passages of those sources: the
+-- caller drops the rest anyway, and a source page on a large course would
+-- otherwise read every edge in the course.
 SELECT chunk_a, chunk_b, weight
 FROM graph_edges
 WHERE course_id = :course_id
   AND model = :model
+  AND (:source_ids IS NULL OR (
+      chunk_a IN (SELECT chunk_id FROM chunks
+                  WHERE source_id IN (SELECT value FROM json_each(:source_ids)))
+      AND chunk_b IN (SELECT chunk_id FROM chunks
+                      WHERE source_id IN (SELECT value FROM json_each(:source_ids)))))
   AND EXISTS (
       SELECT 1 FROM chunk_embeddings AS vector_a
       WHERE vector_a.chunk_id = graph_edges.chunk_a

@@ -25,11 +25,13 @@ KNOWN_PROMPTS = (
     | OFFICE_PROMPTS
     | {
         "tutor_steer",
+        "tutor_citation_retry",
         "tutor_chat",
         "tutor_answer_quotes",
         "artifact_edit",
         "learning_adaptation",
         "workspace_quiz_count",
+        "workspace_quiz_remaining",
         "companion_work",
         "companion_review",
         "companion_revision",
@@ -54,6 +56,8 @@ KNOWN_PROMPTS = (
         "scope_change_summary",
         "exam_style_profile",
         "exam_style_quiz",
+        "browser_agent",
+        "assistant",
     }
 )
 

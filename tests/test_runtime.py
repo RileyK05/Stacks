@@ -383,6 +383,14 @@ def test_start_disables_reasoning_and_binds_localhost(
     assert command[command.index("--host") + 1] == "127.0.0.1"
     assert command[command.index("--alias") + 1] == "minicpm5-2b"
     assert command[command.index("--n-gpu-layers") + 1] == "999"
+    # An idle model is unloaded, and the prompt cache is bounded.
+    assert command[command.index("--sleep-idle-seconds") + 1] == "600"
+    assert command[command.index("--cache-ram") + 1] == "1024"
+    # Generation and prompt reading get their own thread counts.
+    assert (
+        int(command[command.index("--threads") + 1]),
+        int(command[command.index("--threads-batch") + 1]),
+    ) == server.thread_counts(load_runtime_config().llama_cpp)
     manager.stop()
     assert manager.status().state == "stopped"
 
@@ -519,3 +527,17 @@ def test_stale_server_cleanup_on_macos_only_kills_our_llama_server(
 
     assert kills == ([4242] if killed else [])
     assert not server._pidfile().exists()
+
+
+def test_a_large_server_log_is_rotated_before_launch(tmp_path: Path) -> None:
+    log = tmp_path / "llama-server.log"
+    server._rotate_log(log)  # no log yet
+    log.write_bytes(b"x" * 16)
+    server._rotate_log(log)
+    assert log.read_bytes() == b"x" * 16
+    log.write_bytes(b"y" * (server.LOG_ROTATE_BYTES + 1))
+    server._rotate_log(log)
+    assert not log.exists()
+    assert (tmp_path / "llama-server.log.1").stat().st_size == (
+        server.LOG_ROTATE_BYTES + 1
+    )

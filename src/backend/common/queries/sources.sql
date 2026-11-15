@@ -33,6 +33,7 @@ SELECT sources.source_id, sources.course_id, sources.filename, sources.mime_type
             FROM ingestion_runs AS run
             JOIN ingestion_stage_runs AS stage ON stage.run_id = run.run_id
             WHERE run.source_id = sources.source_id
+              AND run.status = 'running'
               AND stage.status IN ('running', 'pending')
               AND run.run_id = (
                   SELECT latest.run_id
@@ -80,6 +81,7 @@ SELECT sources.source_id, sources.course_id, sources.filename, sources.mime_type
             FROM ingestion_runs AS run
             JOIN ingestion_stage_runs AS stage ON stage.run_id = run.run_id
             WHERE run.source_id = sources.source_id
+              AND run.status = 'running'
               AND stage.status IN ('running', 'pending')
               AND run.run_id = (
                   SELECT latest.run_id

@@ -1,10 +1,9 @@
 from __future__ import annotations
 
-import io
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import (
@@ -17,19 +16,23 @@ from fastapi import (
     UploadFile,
     status,
 )
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from src.backend.api.deps import require_course
 from src.backend.common import sources_repo, storage
 from src.backend.common.db import connection
 from src.backend.common.lifecycle_config import load_lifecycle_policy
 from src.backend.common.queries import get
 from src.backend.common.schemas.base import SourceStatus, SourceType
+from src.backend.common.source_weeks import MAX_WEEK
 from src.backend.ingest import worker as worker_module
 from src.backend.ingest.extract import (
     INGESTABLE_MIME_TYPES,
     PDFIUM_LOCK,
     SUPPORTED_FILES_HINT,
     EmptyExtractionError,
+    open_pdf,
+    png_bytes,
+    render_pdf_page,
     resolve_mime_type,
     viewer_text,
 )
@@ -90,11 +93,24 @@ class SourceView(BaseModel):
     chunk_count: int = 0
     ingestion_stage: str | None = None
     index_stale: bool = False
+    weeks: list[int] = Field(default_factory=list)
+    # Where `weeks` came from: "user" (set here), "filename" (named in the
+    # file's name) or "syllabus" (matched from the course outline).
+    week_origin: Literal["user", "canvas", "filename", "syllabus"] | None = None
     created_at: datetime
 
 
 class SourceTypeUpdate(BaseModel):
     source_type: SourceType
+
+
+class SourceWeeksUpdate(BaseModel):
+    """`weeks` replaces every inferred week; [] says the source has no
+    week; null clears the hand-set weeks so inference applies again."""
+
+    weeks: list[Annotated[int, Field(ge=1, le=MAX_WEEK)]] | None = Field(
+        max_length=MAX_WEEK
+    )
 
 
 class PassageView(BaseModel):
@@ -161,6 +177,19 @@ def update_source_type(
     """Change only the label used in passage headers. The file is not reindexed."""
     require_course(course_id)
     updated = sources_repo.set_source_type(course_id, source_id, payload.source_type)
+    if updated is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "source not found")
+    return SourceView.model_validate(updated, from_attributes=True)
+
+
+@router.put("/{course_id}/sources/{source_id}/weeks", response_model=SourceView)
+def update_source_weeks(
+    course_id: UUID, source_id: UUID, payload: SourceWeeksUpdate
+) -> SourceView:
+    """Place a source in course weeks by hand. Week filters in questions
+    ("quiz on Week 3") read these before the filename or the syllabus."""
+    require_course(course_id)
+    updated = sources_repo.set_source_weeks(course_id, source_id, payload.weeks)
     if updated is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "source not found")
     return SourceView.model_validate(updated, from_attributes=True)
@@ -234,42 +263,37 @@ def source_pdf_page(course_id: UUID, source_id: UUID, page_number: int) -> Respo
         ).fetchone()
     if row is None or row["mime_type"] != "application/pdf":
         raise HTTPException(status.HTTP_404_NOT_FOUND, "PDF source not found")
-    with _source_read():
-        raw = storage.read_stored(
-            course_id,
-            source_id,
-            row["stored_encoding"],
-            max_decompressed_bytes=load_lifecycle_policy().max_decompressed_bytes,
-        )
     # pdfium is not thread-safe, including PdfDocument() itself (see
     # PDFIUM_LOCK). Opening the file before taking the lock races the
     # ingestion worker, which extracts and rasterizes on its own thread.
-    with PDFIUM_LOCK:
+    # The PNG encode runs after the lock is released (R6-NEW-m).
+    with (
+        _source_read(),
+        open_pdf(course_id, source_id, row["stored_encoding"]) as stream,
+        PDFIUM_LOCK,
+    ):
         try:
-            pdf = pdfium.PdfDocument(io.BytesIO(raw))
+            pdf = pdfium.PdfDocument(stream)
         except pdfium.PdfiumError as err:
             raise HTTPException(
                 422, "The stored PDF could not be opened. Upload a readable copy."
             ) from err
         try:
-            if page_number < 1 or page_number > len(pdf):
-                raise HTTPException(status.HTTP_404_NOT_FOUND, "page not found")
-            page = pdf[page_number - 1]
-            payload: bytes
             page_count = len(pdf)
-            try:
-                width, height = page.get_size()
-                scale = min(1.5, 4096 / max(width, 1), 4096 / max(height, 1))
-                image = page.render(scale=scale).to_pil()
-                buffer = io.BytesIO()
-                image.save(buffer, format="PNG")
-                payload = buffer.getvalue()
-            finally:
-                page.close()
+            if page_number < 1 or page_number > page_count:
+                raise HTTPException(status.HTTP_404_NOT_FOUND, "page not found")
+            image = render_pdf_page(
+                pdf,
+                page_number - 1,
+                lambda width, height: min(
+                    1.5, 4096 / max(width, 1), 4096 / max(height, 1)
+                ),
+            )
         except pdfium.PdfiumError as err:
             raise HTTPException(422, "This PDF page could not be rendered.") from err
         finally:
             pdf.close()
+    payload = png_bytes(image)
     return Response(
         content=payload,
         media_type="image/png",

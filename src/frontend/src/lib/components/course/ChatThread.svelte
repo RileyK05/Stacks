@@ -189,8 +189,12 @@
               <Icon name="sparkles" class="h-4 w-4" />
             </span>
             <div class="flex min-w-0 flex-1 flex-col gap-3">
-              {#if turn.error}
-                <ErrorBanner error={turn.error} />
+              {#if turn.error || turn.stopped}
+                {#if turn.stopped}
+                  <p class="text-sm text-muted" role="status">Reply stopped.</p>
+                {:else}
+                  <ErrorBanner error={turn.error} />
+                {/if}
                 <button
                   type="button"
                   onclick={() => retry(turn)}
@@ -206,8 +210,16 @@
                     <span class="h-1.5 w-1.5 animate-bounce rounded-full bg-accent [animation-delay:-0.15s]"></span>
                     <span class="h-1.5 w-1.5 animate-bounce rounded-full bg-accent"></span>
                   </span>
-                  Reading your course material…
+                  <span role="status">{turn.phase}</span>
+                  <button
+                    type="button"
+                    onclick={() => chats.stop(turn)}
+                    class="rounded-lg px-2 py-1 text-xs font-medium text-muted hover:bg-surface-2 hover:text-fg"
+                  >Stop</button>
                 </div>
+                {#if turn.preview}
+                  <div class="whitespace-pre-wrap text-sm leading-relaxed text-muted" aria-label="Reply in progress">{turn.preview}</div>
+                {/if}
               {:else if turn.noMatch}
                 <p class="flex items-start gap-2 rounded-xl border border-line bg-surface-2 px-3.5 py-3 text-[14px] leading-relaxed text-muted">
                   <Icon name="search" class="mt-0.5 h-4 w-4 shrink-0 text-subtle" />

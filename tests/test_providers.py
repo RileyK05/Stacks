@@ -198,6 +198,25 @@ def test_rate_limited_cloud_call_falls_back_to_local(
     assert usage_repo.ledger_page()[0].provider == "local"
 
 
+@pytest.mark.parametrize("task", ["tutor_answer", "artifact_generation", "ocr"])
+def test_minimax_rate_limit_keeps_the_selected_model(
+    task: str, monkeypatch: pytest.MonkeyPatch, _memory_keyring: dict[str, str]
+) -> None:
+    _memory_keyring["openrouter"] = "sk-or-test"
+    providers.save_choice(
+        TaskClass.INTERACTIVE,
+        ProviderChoice(preset="openrouter", model="minimax/minimax-m3.1-flash"),
+    )
+
+    def transport(task, endpoint, prompt, *, images=None, response_schema=None):
+        assert endpoint.model == "minimax/minimax-m3.1-flash"
+        raise provider.ProviderRateLimitedError("429")
+
+    monkeypatch.setattr(provider, "_call_provider", transport)
+    with pytest.raises(provider.ProviderRateLimitedError, match="429"):
+        provider.generate(task, "prompt")
+
+
 def test_bigger_slot_resolves_only_from_its_own_choice(
     monkeypatch: pytest.MonkeyPatch, _memory_keyring: dict[str, str]
 ) -> None:

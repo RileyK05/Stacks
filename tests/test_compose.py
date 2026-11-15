@@ -112,6 +112,49 @@ def test_requested_ten_question_quiz_is_not_capped_at_six() -> None:
     )
 
 
+def test_minimax_flat_quiz_and_explicit_multiple_choice_count() -> None:
+    def generate(task, prompt, *, response_schema=None):
+        assert (
+            response_schema["properties"]["item"]["properties"]["questions"]["maxItems"]
+            == 2
+        )
+        return json.dumps(
+            {
+                "title": "Organizing",
+                "reply": "Try this quiz",
+                "questions": [
+                    {
+                        "question": "Which group was organized?",
+                        "options": ["Farm workers", "Railroad workers"],
+                        "answer": 0,
+                        "explanation": "Farm workers were organized.",
+                        "sources": [1],
+                    },
+                    {
+                        "question": "Which method drew support?",
+                        "options": ["A boycott", "A court appeal"],
+                        "answer": 0,
+                        "explanation": "A boycott drew support.",
+                        "sources": [2],
+                    },
+                ],
+            }
+        )
+
+    result = compose_answer(
+        "Make exactly 2 multiple-choice quiz questions", _candidates(), generate
+    )
+    quiz = extract_workspace_items(result.text, material_count=2).items[0]
+    assert [q.prompt for q in quiz.questions] == [
+        "Which group was organized?",
+        "Which method drew support?",
+    ]
+    assert [q.options[q.answer] for q in quiz.questions] == [
+        "Farm workers",
+        "A boycott",
+    ]
+
+
 def test_out_of_range_quiz_count_returns_explanation_without_generation() -> None:
     calls = []
 

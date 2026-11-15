@@ -181,6 +181,28 @@ def test_gzip_read_allows_exactly_at_ceiling() -> None:
         path.parent.rmdir()
 
 
+@pytest.mark.parametrize("encoding", ["identity", "gzip"])
+def test_open_stored_is_seekable_and_respects_the_expanded_limit(encoding: str) -> None:
+    course_id, source_id = uuid4(), uuid4()
+    data = b"header" + b"x" * 500_000 + b"footer"
+    stored = _compressed_upload(data, "text/plain")[0] if encoding == "gzip" else data
+    storage.write_stored(course_id, source_id, stored)
+    with storage.open_stored(
+        course_id, source_id, encoding, max_decompressed_bytes=len(data)
+    ) as source:
+        source.seek(-6, 2)
+        assert source.read() == b"footer"
+        source.seek(0)
+        assert source.read(6) == b"header"
+    with (
+        pytest.raises(storage.DecompressionLimitExceededError),
+        storage.open_stored(
+            course_id, source_id, encoding, max_decompressed_bytes=len(data) - 1
+        ),
+    ):
+        pytest.fail("opened a source above its expanded size limit")
+
+
 def test_corrupt_gzip_raises_value_error() -> None:
     course_id = uuid4()
     source_id = uuid4()

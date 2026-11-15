@@ -31,6 +31,7 @@ class CachedAnswer:
     text: str
     chunk_ids: tuple[UUID, ...]
     model: str
+    material_chunk_ids: tuple[UUID, ...]
 
 
 def normalise_question(question: str) -> str:
@@ -69,11 +70,17 @@ def lookup(conn: Connection, key: str) -> CachedAnswer | None:
     if row is None:
         return None
     ids = row["chunk_ids"] if isinstance(row["chunk_ids"], list) else []
+    trace = row["retrieved_chunk_ids"]
+    material = trace.get("chunk_ids", ids) if isinstance(trace, dict) else trace
     return CachedAnswer(
         trace_id=row["trace_id"],
         text=row["answer_text"],
         chunk_ids=tuple(UUID(str(value)) for value in ids),
         model=row["model"],
+        material_chunk_ids=tuple(
+            UUID(str(value))
+            for value in (material if isinstance(material, list) else ids)
+        ),
     )
 
 

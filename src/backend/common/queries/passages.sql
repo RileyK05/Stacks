@@ -1,6 +1,6 @@
 -- name: source_fence
 SELECT source.source_id, source.course_id, COALESCE(source.file_hash, '') AS file_hash, source.status,
-       course.deleted_at, idx.revision
+       course.deleted_at, idx.revision, idx.embedding_fingerprint
 FROM sources AS source
 JOIN courses AS course ON course.course_id = source.course_id
 LEFT JOIN source_indexes AS idx ON idx.source_id = source.source_id
@@ -28,16 +28,25 @@ VALUES (:window_id, :chunk_id, :char_start, :char_end, :model, :dimension, :embe
 -- name: publish_index
 INSERT INTO source_indexes (source_id, revision, file_hash, extraction_version,
                             segmentation_version, semantic_used, warning,
-                            pages_total, pages_empty, pages_low_quality, pages_ocr)
+                            pages_total, pages_empty, pages_low_quality, pages_ocr,
+                            embedding_fingerprint)
 VALUES (:source_id, :revision, :file_hash, :extraction_version,
         :segmentation_version, :semantic_used, :warning,
-        :pages_total, :pages_empty, :pages_low_quality, :pages_ocr)
+        :pages_total, :pages_empty, :pages_low_quality, :pages_ocr, :embedding_fingerprint)
 ON CONFLICT(source_id) DO UPDATE SET revision = excluded.revision,
     file_hash = excluded.file_hash, extraction_version = excluded.extraction_version,
     segmentation_version = excluded.segmentation_version, semantic_used = excluded.semantic_used,
     warning = excluded.warning, published_at = now_utc(),
     pages_total = excluded.pages_total, pages_empty = excluded.pages_empty,
-    pages_low_quality = excluded.pages_low_quality, pages_ocr = excluded.pages_ocr;
+    pages_low_quality = excluded.pages_low_quality, pages_ocr = excluded.pages_ocr,
+    embedding_fingerprint = excluded.embedding_fingerprint;
+
+-- name: previous_window_vectors
+SELECT window.text_hash, window.embedding
+FROM chunks AS chunk
+JOIN passage_windows AS window ON window.chunk_id = chunk.chunk_id
+WHERE chunk.source_id = :source_id AND chunk.revision = :revision
+  AND window.model = :model AND window.dimension = :dimension;
 
 -- name: previous_passages
 SELECT chunk_id, text, char_start, char_end, locator_id FROM chunks
@@ -96,6 +105,31 @@ JOIN sources AS source ON source.source_id = chunk.source_id
 JOIN courses AS course ON course.course_id = source.course_id
 WHERE chunk.chunk_id IN (SELECT value FROM json_each(:chunk_ids))
   AND source.course_id = :course_id AND course.deleted_at IS NULL
+  AND (source.status = 'indexed' OR EXISTS (
+      SELECT 1 FROM source_indexes WHERE source_id = source.source_id))
+  AND (:source_ids IS NULL OR source.source_id IN (SELECT value FROM json_each(:source_ids)))
+ORDER BY chunk.source_id, chunk.chunk_index;
+
+-- name: searchable_course
+SELECT 1
+FROM sources AS source
+JOIN chunks AS chunk ON chunk.source_id = source.source_id
+WHERE source.course_id = :course_id
+  AND (:source_ids IS NULL OR source.source_id IN (SELECT value FROM json_each(:source_ids)))
+  AND (source.status = 'indexed' OR EXISTS (
+      SELECT 1 FROM source_indexes WHERE source_id = source.source_id))
+LIMIT 1;
+
+-- name: course_passage_labels
+-- The outline's view of course_passages: a label needs only the opening of
+-- each passage, not every passage's full text.
+SELECT chunk.chunk_id, chunk.source_id, chunk.container_id, chunk.chunk_index,
+       chunk.char_start, chunk.char_end, chunk.unit_kind,
+       substr(chunk.text, 1, 1000) AS text
+FROM chunks AS chunk
+JOIN sources AS source ON source.source_id = chunk.source_id
+JOIN courses AS course ON course.course_id = source.course_id
+WHERE source.course_id = :course_id AND course.deleted_at IS NULL
   AND (source.status = 'indexed' OR EXISTS (
       SELECT 1 FROM source_indexes WHERE source_id = source.source_id))
   AND (:source_ids IS NULL OR source.source_id IN (SELECT value FROM json_each(:source_ids)))

@@ -43,6 +43,14 @@ def _edge_pairs(course_id: UUID, model: str) -> set[frozenset[UUID]]:
     return {frozenset((row["chunk_a"], row["chunk_b"])) for row in rows}
 
 
+def test_similarity_partial_sort_preserves_stable_ties() -> None:
+    ids = [UUID(int=i) for i in (4, 3, 1, 2)]
+    matrix = np.ones((len(ids), 1), dtype=np.float32)
+    assert edges._similarity_pairs(
+        ids, matrix, floor=0.8, block_rows=2, neighbors=2, positions=[0]
+    ) == [(ids[1], ids[0], 1.0), (ids[2], ids[0], 1.0)]
+
+
 def test_source_refresh_rebuilds_asymmetric_course_neighbor_union(monkeypatch):
     course_id, chunk_ids, source_ids = _chunks()
     theta_b, theta_c = np.deg2rad(30), np.deg2rad(50)
@@ -151,3 +159,48 @@ def test_graph_seam_and_view_hide_edges_with_stale_endpoint_vectors():
 
     graph = course_graph(course_id)
     assert not any(edge.kind == "similar" for edge in graph.edges)
+
+
+def test_source_graph_reads_only_edges_inside_the_selected_sources():
+    """A source page asks for its own passages; edges to other sources are
+    filtered in SQL, and the full course graph still has every edge."""
+    course_id, chunk_ids, source_ids = _chunks(3)
+    model = load_embedding_policy().model
+    dimension = load_embedding_policy().dimension
+    with connection() as conn:
+        for chunk_id in chunk_ids:
+            vector = np.zeros(dimension, dtype="<f4")
+            vector[0] = 1.0
+            conn.execute(
+                "INSERT INTO chunk_embeddings(chunk_id, model, dimension, embedding) "
+                "VALUES (?, ?, ?, ?)",
+                (chunk_id, model, dimension, vector.tobytes()),
+            )
+        for a, b in ((0, 1), (1, 2)):
+            pair = sorted((chunk_ids[a], chunk_ids[b]))
+            conn.execute(
+                get("graph", "insert_graph_edge"),
+                {
+                    "edge_id": uuid4(),
+                    "course_id": course_id,
+                    "model": model,
+                    "chunk_a": pair[0],
+                    "chunk_b": pair[1],
+                    "weight": 0.9,
+                    "algorithm_version": "test",
+                },
+            )
+        conn.commit()
+
+    def similar(graph):
+        return {
+            frozenset((edge.source, edge.target))
+            for edge in graph.edges
+            if edge.kind == "similar"
+        }
+
+    assert len(similar(course_graph(course_id))) == 2
+    assert similar(course_graph(course_id, source_ids[:2])) == {
+        frozenset(chunk_ids[:2])
+    }
+    assert similar(course_graph(course_id, [source_ids[0]])) == set()

@@ -25,6 +25,15 @@ class LlamaCppConfig(BaseModel):
     context_size: int = Field(ge=512)
     reasoning_budget: int
     startup_timeout_seconds: float = Field(gt=0)
+    # Unload the model's weights and KV cache after this long without a
+    # request; the next request loads them again (-1 keeps them loaded).
+    sleep_idle_seconds: int = Field(default=600, ge=-1)
+    # Ceiling on llama-server's RAM prompt cache. Its default is 8 GiB.
+    cache_ram_mib: int = Field(default=1024, ge=0)
+    # Threads for generating tokens and for reading the prompt; 0 = auto
+    # (server.thread_counts).
+    threads: int = Field(default=0, ge=0)
+    threads_batch: int = Field(default=0, ge=0)
     assets: dict[str, Asset]
 
     def download_url(self, asset: Asset) -> str:

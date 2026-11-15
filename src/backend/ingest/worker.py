@@ -23,11 +23,12 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
+from src.backend.common import power, syllabus_sync
 from src.backend.common.db import Connection, connection
 from src.backend.common.queries import get
 from src.backend.ingest import runs
 from src.backend.ingest.config import load_ingestion_config
-from src.backend.ingest.orchestrator import run_ingestion
+from src.backend.ingest.orchestrator import refresh_course_graph, run_ingestion
 from src.backend.ingest.pipeline import IngestionPipelineError
 
 logger = logging.getLogger(__name__)
@@ -43,8 +44,8 @@ def process_batch(
     *,
     should_stop: Callable[[], bool] | None = None,
 ) -> tuple[int, int]:
-    """One worker pass: claim up to `limit` queued sources per round and
-    ingest each. Returns (attempted, succeeded). Failures are already
+    """Ingest up to `limit` queued sources, claiming one at a time.
+    Returns (attempted, succeeded). Failures are already
     recorded by run_ingestion (run ledger + source status + queue
     cleared); this loop counts them and cleans up on unexpected errors.
 
@@ -55,21 +56,36 @@ def process_batch(
     holding the process open for an unbounded time on a large backlog."""
     attempted = 0
     succeeded = 0
-    while should_stop is None or not should_stop():
-        with connection() as conn:
-            _release_stale_claims(conn)
-            _fail_exhausted_claims(conn)
-            claimed = runs.claim_pending_sources(conn, limit=min(limit, 1))
-            conn.commit()
-        if not claimed:
-            break
-        for row in claimed:
-            if should_stop is not None and should_stop():
+    changed_courses: set[UUID] = set()
+    try:
+        while attempted < limit and (should_stop is None or not should_stop()):
+            with connection() as conn:
+                _release_stale_claims(conn)
+                _fail_exhausted_claims(conn)
+                claimed = runs.claim_pending_sources(conn, limit=1)
+                conn.commit()
+            if not claimed:
                 break
+            row = claimed[0]
             attempted += 1
             source_id = row["source_id"]
-            if _ingest_claimed(source_id):
+            started = time.monotonic()
+            logger.info("indexing source %s", source_id)
+            # Someone is watching this source's progress: run it at full
+            # speed rather than on throttled efficiency cores.
+            with power.user_waiting():
+                indexed = _ingest_claimed(source_id)
+            if indexed:
                 succeeded += 1
+                changed_courses.add(row["course_id"])
+                logger.info(
+                    "indexed source %s in %.1fs", source_id, time.monotonic() - started
+                )
+    finally:
+        with power.user_waiting():
+            for course_id in changed_courses:
+                refresh_course_graph(course_id)
+                syllabus_sync.refresh_safely(course_id)
     return attempted, succeeded
 
 
@@ -100,7 +116,7 @@ def _ingest_claimed(source_id: UUID) -> bool:
     heartbeat_thread.start()
     try:
         with connection() as conn:
-            run_ingestion(conn, source_id)
+            run_ingestion(conn, source_id, refresh_graph=False)
             return True
     except IngestionPipelineError:
         logger.warning(
@@ -216,32 +232,40 @@ def wakeup() -> None:
 async def run_forever(stop: asyncio.Event) -> None:
     global WAKEUP, _LOOP
     interval = load_ingestion_config().poll_interval_seconds
-    WAKEUP = asyncio.Event()
+    wake = asyncio.Event()
+    WAKEUP = wake
     _LOOP = asyncio.get_running_loop()
+    recovered = False
     try:
-        await asyncio.to_thread(_recover_at_startup)
-    except Exception:
-        logger.exception("could not recover interrupted ingestion")
-    while not stop.is_set():
-        # Clear BEFORE the pass: an upload that lands mid-pass sets the
-        # event again, so the next sleep ends immediately instead of
-        # losing the wakeup.
-        WAKEUP.clear()
-        try:
-            await asyncio.to_thread(process_batch, should_stop=stop.is_set)
-        except Exception:
-            logger.exception("ingestion worker pass failed")
-        # Sleep until the poll interval passes, an upload wakes us, or
-        # shutdown begins, whichever comes first.
-        waiters = {
-            asyncio.ensure_future(stop.wait()),
-            asyncio.ensure_future(WAKEUP.wait()),
-        }
-        _done, pending = await asyncio.wait(
-            waiters, timeout=interval, return_when=asyncio.FIRST_COMPLETED
-        )
-        for waiter in pending:
-            waiter.cancel()
+        while not stop.is_set():
+            # Keep wakeups that arrive during a pass.
+            wake.clear()
+            try:
+                if not recovered:
+                    await asyncio.to_thread(_recover_at_startup)
+                    recovered = True
+                attempted, _ = await asyncio.to_thread(
+                    process_batch, should_stop=stop.is_set
+                )
+                if attempted >= BATCH_SIZE:
+                    continue
+            except Exception:
+                logger.exception("ingestion worker pass failed")
+            waiters = (
+                asyncio.create_task(stop.wait()),
+                asyncio.create_task(wake.wait()),
+            )
+            try:
+                await asyncio.wait(
+                    waiters, timeout=interval, return_when=asyncio.FIRST_COMPLETED
+                )
+            finally:
+                for waiter in waiters:
+                    waiter.cancel()
+                await asyncio.gather(*waiters, return_exceptions=True)
+    finally:
+        WAKEUP = None
+        _LOOP = None
 
 
 def main() -> None:
@@ -260,6 +284,8 @@ def main() -> None:
                         attempted,
                         succeeded,
                     )
+                if attempted >= BATCH_SIZE:
+                    continue
             except Exception:
                 logger.exception("ingestion worker pass failed")
             time.sleep(load_ingestion_config().poll_interval_seconds)

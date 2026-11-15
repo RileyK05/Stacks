@@ -11,11 +11,14 @@
   // The course page hosts chats + conversation + workspace, which needs
   // room: there the sidebar narrows to an icon rail and the page uses the
   // full width. Every other page keeps the reading width.
-  let wide = $derived(page.route.id?.startsWith('/(app)/courses/[id]') ?? false);
+  let wide = $derived(
+    (page.route.id?.startsWith('/(app)/courses/[id]') || page.route.id === '/(app)/assistant') ?? false
+  );
   let drawerOpen = $state(false);
   let openingCompanion = $state(false);
 
   const navItems: { href: string; label: string; icon: IconName }[] = [
+    { href: '/assistant', label: 'Assistant', icon: 'sparkles' },
     { href: '/', label: 'My courses', icon: 'book' },
     { href: '/trash', label: 'Trash', icon: 'trash' },
     { href: '/settings', label: 'Settings', icon: 'settings' }
@@ -169,9 +172,7 @@
       <!-- Re-create the page when its address changes, so state from one course
            (chat, panel, polling) never leaks into another. -->
       {#key page.url.pathname}
-    {#key page.url.pathname}
-      {@render children()}
-    {/key}
+        {@render children()}
       {/key}
     </div>
   </main>

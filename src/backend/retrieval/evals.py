@@ -311,7 +311,7 @@ def run_eval(
             embedding_model,
         )
         if end_to_end:
-            fused_candidates = funnel.retrieve(
+            routed = funnel.retrieve(
                 conn,
                 course_id,
                 case.question,
@@ -319,16 +319,35 @@ def run_eval(
                 query_embedding=embedding,
                 embedding_model=embedding_model,
                 mode=mode,
-            ).candidates
-            if (mode or load_rerank_policy().mode) == "score":
-                from src.backend.retrieval import rerank
+            )
+            fused_candidates = routed.candidates
+            from src.backend.retrieval import rerank
 
+            addressed = rerank.addressed_by_route(routed.route)
+
+            if (mode or load_rerank_policy().mode) == "score":
                 rerank_policy = load_rerank_policy().model_copy(
                     update={"mode": "score"}
                 )
                 try:
                     fused_candidates = rerank.select_for_generation(
-                        case.question, fused_candidates, rerank_policy
+                        case.question,
+                        fused_candidates,
+                        rerank_policy,
+                        require_relevance=True,
+                        addressed=addressed,
+                    )
+                except rerank.NothingAboveFloorError:
+                    fused_candidates = ()
+            elif fused_candidates:
+                # The tutor's relevance gate: a question it would refuse is
+                # an empty result. Recall is still measured on the fused set.
+                try:
+                    rerank.select_for_generation(
+                        case.question,
+                        fused_candidates,
+                        require_relevance=True,
+                        addressed=addressed,
                     )
                 except rerank.NothingAboveFloorError:
                     fused_candidates = ()

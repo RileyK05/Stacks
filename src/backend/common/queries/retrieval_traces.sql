@@ -47,6 +47,14 @@ FROM (
 -- citation order contract above breaks as soon as final_k reaches 11.
 ORDER BY CAST(position AS INTEGER);
 
+-- name: passage_prompt_metadata
+SELECT chunk.chunk_id, source.filename, source.source_type,
+       chunk.char_start, chunk.char_end, container.title AS container_title
+FROM json_each(:chunk_ids) AS wanted
+JOIN chunks AS chunk ON chunk.chunk_id = wanted.value
+JOIN sources AS source ON source.source_id = chunk.source_id
+LEFT JOIN passage_containers AS container ON container.container_id = chunk.container_id;
+
 -- name: chunk_locator_spans
 -- Every locator overlapping a chunk, in document order, so a window can
 -- be labeled with the pages it actually covers rather than the chunk's

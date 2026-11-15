@@ -72,7 +72,7 @@ def test_retrieval_route_policy_loads() -> None:
     from src.backend.retrieval.config import load_retrieval_policy, load_route_policy
 
     policy = load_retrieval_policy()
-    assert policy.retrieval_config_version == "4"
+    assert policy.retrieval_config_version == "7"
     route = load_route_policy()
     assert route.enabled
     assert "table" in route.label_kinds and "figure" in route.label_kinds

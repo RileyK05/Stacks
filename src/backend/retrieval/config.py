@@ -34,6 +34,11 @@ class RerankPolicy(BaseModel):
     pool_limit: int = Field(default=60, ge=1)
     min_score: float = -1000.0
     max_drop: float = Field(default=1000.0, ge=0)
+    # The tutor answers only when its best candidate scores at least this:
+    # a gate on "is anything here at all?", not a per-passage filter (a
+    # passage the encoder scores low can still be the right one). None
+    # answers from whatever was found.
+    relevance_floor: float | None = None
 
 
 class ScorePolicy(BaseModel):

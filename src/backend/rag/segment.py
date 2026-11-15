@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import re
+from bisect import bisect_right
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 import numpy as np
+from numpy.typing import ArrayLike
 from src.backend.rag.config import PassagePolicy
 
 _HEADING = re.compile(
@@ -108,7 +110,8 @@ def is_thin(text: str, minimum: int) -> bool:
 
 
 def _crosses(start: int, end: int, breaks: Sequence[int]) -> bool:
-    return any(start < boundary < end for boundary in breaks)
+    index = bisect_right(breaks, start)
+    return index < len(breaks) and breaks[index] < end
 
 
 def _is_table_caption(block: str) -> bool:
@@ -128,6 +131,30 @@ def _is_table_note(block: str) -> bool:
     return len(stripped) <= 600 and _TABLE_NOTE.match(stripped) is not None
 
 
+def _prefix_limit(
+    text: str, start: int, end: int, budget: int, count: Callable[[str], int]
+) -> int:
+    """Bracket the token boundary without repeatedly counting the entire tail."""
+    width = max(64, budget * 2)
+    fits = start
+    while True:
+        probe = min(end, start + width)
+        if count(text[start:probe]) > budget:
+            break
+        fits = probe
+        if fits == end:
+            return end
+        width *= 2
+    lo, hi = fits, probe - 1
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if count(text[start:mid]) <= budget:
+            lo = mid
+        else:
+            hi = mid - 1
+    return lo
+
+
 def _split_oversized(
     text: str,
     start: int,
@@ -141,24 +168,15 @@ def _split_oversized(
     Sentence ends and newlines win. A single line that is still too long
     is cut on a space, then on a character, so a block cannot stay oversized.
     """
-    if kind in _ATOMIC or count(text[start:end]) <= target:
+    if kind in _ATOMIC:
         return [(start, end, kind)]
     pieces: list[tuple[int, int, str]] = []
     cursor = start
     while cursor < end:
-        if count(text[cursor:end]) <= target:
-            pieces.append((cursor, end, "passage"))
+        limit = _prefix_limit(text, cursor, end, target, count)
+        if limit == end:
+            pieces.append((cursor, end, kind if cursor == start else "passage"))
             break
-        lo, hi = cursor + 1, end
-        while lo < hi:
-            mid = (lo + hi + 1) // 2
-            if count(text[cursor:mid]) <= target:
-                lo = mid
-            else:
-                hi = mid - 1
-        limit = lo
-        while limit > cursor and count(text[cursor:limit]) > target:
-            limit -= 1
         if limit <= cursor:
             limit = min(end, cursor + 1)
         region = text[cursor:limit]
@@ -313,7 +331,7 @@ def segment(
     text: str,
     policy: PassagePolicy,
     *,
-    encode: Callable[[list[str]], Sequence[Sequence[float]]] | None = None,
+    encode: Callable[[list[str]], ArrayLike] | None = None,
     token_count: Callable[[str], int] | None = None,
     structure: tuple[ContainerSpan, ...] | None = None,
     page_breaks: Sequence[int] | None = None,
@@ -356,60 +374,88 @@ def segment(
     blocks = _absorb_thin(
         text, blocks, policy.min_alnum_chars, policy.target_tokens, count, breaks
     )
-    similarities: dict[int, float] = {}
-    warning = None
-    if policy.semantic_enabled and encode and len(blocks) > 1:
-        try:
-            boundary_texts = []
-            for a, b, _, _ in blocks:
-                value = text[a:b]
-                bounded = windows(
-                    value, policy.search_window_tokens, 0, token_count=count
-                )
-                if not bounded:
-                    bounded = ((0, len(value)),)
-                first, last = bounded[0], bounded[-1]
-                boundary_texts.extend(
-                    [value[first[0] : first[1]], value[last[0] : last[1]]]
-                )
-            vectors = np.asarray(encode(boundary_texts), dtype=float)
+    candidates: set[int] = set()
+    if policy.semantic_enabled and encode:
+        for i, (left, right) in enumerate(zip(blocks, blocks[1:], strict=False), 1):
+            # Page, container, and typed block boundaries cannot merge.
             if (
-                vectors.ndim != 2
-                or len(vectors) != len(blocks) * 2
-                or not np.isfinite(vectors).all()
+                left[2] == right[2] == "passage"
+                and left[3] == right[3]
+                and not _crosses(left[0], right[1], breaks)
+            ):
+                candidates.add(i)
+    similarities: dict[int, float] = {}
+    vectors: dict[str, np.ndarray] = {}
+
+    def edge(index: int, last: bool) -> str:
+        """The block's first or last search window: what a reader of the
+        boundary sees on each side of it."""
+        a, b, _, _ = blocks[index]
+        value = text[a:b]
+        bounded = windows(value, policy.search_window_tokens, 0, token_count=count)
+        if not bounded:
+            return value
+        start, end = bounded[-1] if last else bounded[0]
+        return value[start:end]
+
+    def similarity(i: int) -> float:
+        """Cosine of the windows on either side of boundary i, encoded only
+        when the merge loop asks: a boundary that cannot merge anyway (too
+        large together, or cut by structure) never needs it. A block that
+        merges with neither neighbor is then encoded once, as its own search
+        window. Encoding every boundary up front sent a long document's
+        text through the encoder twice once the window cache filled."""
+        assert encode is not None
+        pair = (edge(i - 1, last=True), edge(i, last=False))
+        missing = list(dict.fromkeys(value for value in pair if value not in vectors))
+        if missing:
+            found = np.asarray(encode(missing), dtype=float)
+            if (
+                found.ndim != 2
+                or len(found) != len(missing)
+                or not np.isfinite(found).all()
             ):
                 raise ValueError("invalid boundary vectors")
-            norms = np.linalg.norm(vectors, axis=1)
+            norms = np.linalg.norm(found, axis=1)
             if (norms <= 0).any():
                 raise ValueError("empty boundary vectors")
-            vectors /= norms[:, None]
-            similarities = {
-                i: float(vectors[(i - 1) * 2 + 1] @ vectors[i * 2])
-                for i in range(1, len(blocks))
-            }
-        except Exception as exc:
-            warning = f"semantic boundaries unavailable: {type(exc).__name__}"
-    passages: list[PassageSpan] = []
-    for i, (start, end, kind, owner) in enumerate(blocks):
-        if not passages:
-            passages.append(PassageSpan(start, end, owner, kind, "structure"))
-            continue
-        previous = passages[-1]
-        continuous = similarities.get(i, 1.0) >= policy.boundary_similarity
-        merge = (
-            previous.container_index == owner
-            and previous.kind == kind == "passage"
-            and continuous
-            and count(text[previous.start : end]) <= policy.target_tokens
-            and not _crosses(previous.start, end, breaks)
-        )
-        if merge:
-            passages[-1] = PassageSpan(
-                previous.start, end, owner, kind, previous.boundary
+            vectors.update(zip(missing, found / norms[:, None], strict=True))
+        score = float(vectors[pair[0]] @ vectors[pair[1]])
+        similarities[i] = score
+        return score
+
+    def merged(compare: Callable[[int], float] | None) -> list[PassageSpan]:
+        passages: list[PassageSpan] = []
+        for i, (start, end, kind, owner) in enumerate(blocks):
+            if not passages:
+                passages.append(PassageSpan(start, end, owner, kind, "structure"))
+                continue
+            previous = passages[-1]
+            fits = (
+                previous.container_index == owner
+                and previous.kind == kind == "passage"
+                and not _crosses(previous.start, end, breaks)
+                and count(text[previous.start : end]) <= policy.target_tokens
             )
-        else:
-            reason = "semantic" if i in similarities and not continuous else "structure"
-            passages.append(PassageSpan(start, end, owner, kind, reason))
+            score = compare(i) if fits and compare and i in candidates else None
+            continuous = score is None or score >= policy.boundary_similarity
+            if fits and continuous:
+                passages[-1] = PassageSpan(
+                    previous.start, end, owner, kind, previous.boundary
+                )
+            else:
+                reason = "semantic" if score is not None else "structure"
+                passages.append(PassageSpan(start, end, owner, kind, reason))
+        return passages
+
+    warning = None
+    try:
+        passages = merged(similarity if candidates else None)
+    except Exception as exc:
+        # Decide every boundary the same way: by structure and size alone.
+        warning = f"semantic boundaries unavailable: {type(exc).__name__}"
+        similarities.clear()
+        passages = merged(None)
     return Segmentation(parents, tuple(passages), bool(similarities), warning)
 
 
@@ -429,16 +475,7 @@ def windows(
     result: list[tuple[int, int]] = []
     start = 0
     while start < len(text):
-        lo, hi = start + 1, len(text)
-        while lo < hi:
-            mid = (lo + hi + 1) // 2
-            if count(text[start:mid]) <= max_tokens:
-                lo = mid
-            else:
-                hi = mid - 1
-        end = lo
-        while end > start and count(text[start:end]) > max_tokens:
-            end -= 1
+        end = _prefix_limit(text, start, len(text), max_tokens, count)
         if end == start:
             raise ValueError("one character exceeds the search-window token budget")
         if end < len(text):

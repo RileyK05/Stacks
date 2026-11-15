@@ -50,14 +50,12 @@ def course_graph(
         containers = conn.execute(
             get("passages", "course_containers"), params
         ).fetchall()
-        passages = conn.execute(get("passages", "course_passages"), params).fetchall()
+        passages = conn.execute(
+            get("passages", "course_passage_labels"), params
+        ).fetchall()
         similarities = conn.execute(
             get("graph", "course_graph_edges"),
-            {
-                "course_id": course_id,
-                "model": model,
-                "dimension": embedding_policy.dimension,
-            },
+            {**params, "model": model, "dimension": embedding_policy.dimension},
         ).fetchall()
     nodes = [
         GraphNodeOut(

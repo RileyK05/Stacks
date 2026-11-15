@@ -18,10 +18,12 @@ import logging
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from threading import Lock
 from uuid import UUID
 
 from src.backend.common import conversations_repo, provider
 from src.backend.common.conversations_repo import Conversation, Message
+from src.backend.common.db import connection
 from src.backend.common.prompt_registry import (
     grounded_prompt,
     load_prompt,
@@ -42,6 +44,11 @@ logger = logging.getLogger(__name__)
 # The last two exchanges are shown verbatim; everything before them lives
 # in the rolling summary.
 RECENT_MESSAGES = 4
+# After the first summary, fold three exchanges per call. The intervening
+# exchanges stay in the prompt while they wait to be summarized.
+SUMMARY_BATCH_MESSAGES = 6
+_SUMMARY_LOCK = Lock()
+_SUMMARIZING: set[UUID] = set()
 # How much of an earlier answer the model re-reads. Answers can be long;
 # the gist is enough to resolve "it" and "the second one".
 EXCERPT_CHARS = 600
@@ -50,6 +57,20 @@ EXCERPT_CHARS = 600
 FOLLOW_UP_MAX_WORDS = 12
 FOLLOW_UP_LOOKBACK = 2
 SUMMARY_MAX_CHARS = 1200
+# Words that name which exam a week span is for, not a subject to search.
+_EXAM_SCOPE = frozenset(
+    {
+        "first",
+        "second",
+        "third",
+        "midterm",
+        "final",
+        "exam",
+        "exams",
+        "examination",
+        "examinations",
+    }
+)
 
 _CITATIONS = re.compile(r"\[\d+(?:\s*[,–-]\s*\d+)*\]")
 
@@ -140,6 +161,14 @@ def _turn_text(message: Message) -> str:
 
 def context_for(conversation: Conversation, history: Sequence[Message]) -> ChatContext:
     recent = history[-RECENT_MESSAGES:]
+    backlog = tuple(
+        message
+        for message in history[
+            -(RECENT_MESSAGES + SUMMARY_BATCH_MESSAGES) : -RECENT_MESSAGES
+        ]
+        if message.seq > conversation.summary_through
+    )
+    recent = (*backlog, *recent)
     # Small talk ("hi", "thanks") says nothing about the topic to search for.
     asked = [
         m.text
@@ -188,11 +217,36 @@ def retrieval_query(question: str, context: ChatContext | None) -> str:
     return "\n".join((topic, *previous))
 
 
+def _week_span_request(question: str) -> bool:
+    """A quiz or study guide whose subject is only a week span (and maybe
+    "the first exam") should be a spread of those sources. Searching the
+    words "first exam" returns the logistics slides and can miss a week
+    entirely (R6-NEW-b)."""
+    if classify_intent(question) in (Intent.ANSWER, Intent.GRADED, Intent.CHAT):
+        return False
+    if not load_route_policy().enabled:
+        return False
+    if not route.parse_addresses(question).weeks:
+        return False
+    for token in retrieval_topic(question).split():
+        folded = token.casefold()
+        if folded in {"week", "weeks", "wk"} or folded in _EXAM_SCOPE:
+            continue
+        # "the Week 2 readings" is still only an address: the kind narrows
+        # the spread rather than becoming a search word.
+        if folded in route.KIND_TOKENS:
+            continue
+        if folded.split("-", 1)[0].isdigit():
+            continue
+        return False
+    return True
+
+
 def wants_overview(question: str, context: ChatContext | None) -> bool:
     """Whether the question is about the course as a whole: asked so ("what
-    is this course about?"), or a request for a quiz, study guide... that
-    names no subject in a chat that has none yet."""
-    if asks_for_overview(question):
+    is this course about?"), a request for a quiz or study guide that names
+    no subject, or one whose subject is only a week span."""
+    if asks_for_overview(question) or _week_span_request(question):
         return True
     if classify_intent(question) in (Intent.ANSWER, Intent.GRADED, Intent.CHAT):
         return False
@@ -230,8 +284,13 @@ def pending_summary(
         # the post-change turns are summarized against current material.
         older = [m for m in older if m.seq <= revised]
         scope_changed = True
-    if not older:
+    if not older or (
+        conversation.summary_through
+        and not scope_changed
+        and len(older) < SUMMARY_BATCH_MESSAGES
+    ):
         return None
+    older = older[:SUMMARY_BATCH_MESSAGES]
     transcript = "\n".join(f"{_speaker(m.role)}: {_turn_text(m)}" for m in older)
     return PendingSummary(
         previous=conversation.summary,
@@ -274,3 +333,27 @@ def summarize(
         summary = (prefix.rsplit(" ", 1)[0] if " " in prefix else prefix) + "…"
     if summary:
         conversations_repo.set_summary(conversation_id, summary, pending.through)
+
+
+def summarize_pending(course_id: UUID, conversation_id: UUID) -> None:
+    with _SUMMARY_LOCK:
+        if conversation_id in _SUMMARIZING:
+            return
+        _SUMMARIZING.add(conversation_id)
+    try:
+        with connection() as conn:
+            conversation = conversations_repo.load(conn, course_id, conversation_id)
+            if conversation is None:
+                return
+            history = conversations_repo.messages(conn, conversation_id)
+        pending = pending_summary(conversation, history)
+        if pending is not None:
+            choice = (
+                ProviderChoice.model_validate(conversation.model_choice)
+                if conversation.model_choice
+                else None
+            )
+            summarize(course_id, conversation_id, pending, choice)
+    finally:
+        with _SUMMARY_LOCK:
+            _SUMMARIZING.remove(conversation_id)

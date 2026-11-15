@@ -109,9 +109,13 @@ WHERE source_id = :source_id
 RETURNING source_id;
 
 -- name: source_row
-SELECT source_id, course_id, filename, mime_type, stored_encoding
+SELECT source_id, course_id, filename, mime_type, stored_encoding, file_hash
 FROM sources
 WHERE source_id = :source_id;
+
+-- name: correct_mime_type
+UPDATE sources SET mime_type = :mime_type
+WHERE source_id = :source_id AND mime_type <> :mime_type;
 
 -- name: insert_locator
 INSERT INTO locators (locator_id, source_id, locator_type, start, end_value, label, description)

@@ -150,3 +150,110 @@ def test_score_mode_records_trace_metadata(monkeypatch: pytest.MonkeyPatch) -> N
     assert meta["mode"] == "score"
     assert meta["kept"] == 2 and meta["dropped"] == 1
     assert meta["min_score"] == 3.0
+
+
+# --- relevance gate (R6-NEW-l) --------------------------------------------
+
+
+def test_the_gate_refuses_when_nothing_scores_above_the_floor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(provider, "rerank_scores", lambda *_a: [-9.0, -8.0, -10.0])
+    candidates = tuple(_candidate(text, i) for i, text in enumerate(TEXTS))
+    policy = _policy(relevance_floor=-7.0)
+    meta: dict[str, object] = {}
+    with pytest.raises(NothingAboveFloorError):
+        select_for_generation(
+            "who won the world cup",
+            candidates,
+            policy,
+            meta=meta,
+            require_relevance=True,
+        )
+    assert meta["best_score"] == -8.0 and meta["kept"] == 0
+    # Without the request, the same scores still answer: only the tutor's
+    # answer path asks for the gate.
+    assert select_for_generation("who won the world cup", candidates, policy)
+
+
+def test_the_gate_keeps_every_candidate_once_one_clears_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A gate, not a filter: a low-scoring passage can still be the right
+    one ("make flashcards about the X reading")."""
+    monkeypatch.setattr(provider, "rerank_scores", lambda *_a: [-9.0, -6.5, -10.0])
+    candidates = tuple(_candidate(text, i) for i, text in enumerate(TEXTS))
+    chosen = select_for_generation(
+        "flashcards on the reading",
+        candidates,
+        _policy(relevance_floor=-7.0, generation_k=3),
+        require_relevance=True,
+    )
+    assert len(chosen) == 3
+
+
+@pytest.mark.parametrize(
+    "question", ["Summarize the Week 4 readings", "Explain Table 2.2"]
+)
+def test_a_question_that_names_a_week_or_label_skips_the_gate(
+    monkeypatch: pytest.MonkeyPatch, question: str
+) -> None:
+    monkeypatch.setattr(provider, "rerank_scores", lambda *_a: [-9.0, -9.0, -9.0])
+    candidates = tuple(_candidate(text, i) for i, text in enumerate(TEXTS))
+    chosen = select_for_generation(
+        question, candidates, _policy(relevance_floor=-7.0), require_relevance=True
+    )
+    assert chosen
+
+
+def test_a_pinned_label_skips_the_gate(monkeypatch: pytest.MonkeyPatch) -> None:
+    pin = replace(_candidate("the pinned passage", 0), layers=frozenset({LABEL}))
+    monkeypatch.setattr(provider, "rerank_scores", lambda *_a: [-9.0])
+    chosen = select_for_generation(
+        "what does it show",
+        (pin, _candidate(TEXTS[0], 1)),
+        _policy(relevance_floor=-7.0),
+        require_relevance=True,
+    )
+    assert pin.chunk_id in {c.chunk_id for c in chosen}
+
+
+def test_the_gate_scores_a_lone_candidate(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(provider, "rerank_scores", lambda *_a: [-9.0])
+    with pytest.raises(NothingAboveFloorError):
+        select_for_generation(
+            "who won the world cup",
+            (_candidate(TEXTS[0], 0),),
+            _policy(relevance_floor=-7.0),
+            require_relevance=True,
+        )
+
+
+def test_the_gate_fails_open_when_the_reranker_is_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def broken(*_args: object) -> list[float]:
+        raise provider.ProviderUnavailableError("no model")
+
+    monkeypatch.setattr(provider, "rerank_scores", broken)
+    candidates = tuple(_candidate(text, i) for i, text in enumerate(TEXTS))
+    for policy in (_policy(relevance_floor=-7.0), _score_policy(relevance_floor=-7.0)):
+        assert select_for_generation(
+            "who won the world cup", candidates, policy, require_relevance=True
+        )
+
+
+def test_score_mode_applies_the_gate_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(provider, "rerank_scores", lambda *_a: [-9.0, -8.0, -10.0])
+    candidates = tuple(_candidate(text, i) for i, text in enumerate(TEXTS))
+    with pytest.raises(NothingAboveFloorError):
+        select_for_generation(
+            "who won the world cup",
+            candidates,
+            _score_policy(relevance_floor=-7.0),
+            require_relevance=True,
+        )
+
+
+def test_the_shipped_policy_gates_at_the_calibrated_floor() -> None:
+    assert load_rerank_policy().relevance_floor == -7.0

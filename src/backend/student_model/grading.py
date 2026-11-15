@@ -192,8 +192,13 @@ _CLAUSE_BARRIER = frozenset(
     }
 )
 # "not … until/before" asserts that the event happened, so it is not a denial.
-_AFFIRMING_NEGATION = frozenset({"until", "before", "unless"})
+# "unless" does not: "not annexed, unless you count 1845" denies the claim
+# (R6-NEW-c).
+_AFFIRMING_NEGATION = frozenset({"until", "before"})
 _BE_FORMS = frozenset({"am", "is", "are", "was", "were", "be", "been", "being"})
+# A small set of verb forms the order check would otherwise split
+# ("did not pay … until" vs the point's "paid").
+_INFLECTIONS = {"pay": "pay", "pays": "pay", "paid": "pay"}
 
 
 def _tokens(text: str) -> list[_Token]:
@@ -243,7 +248,9 @@ def _advance(
     meet: identical words, or an acronym for the words it abbreviates."""
     word, acronym = answer[a].word, answer[a].acronym
     target, target_acronym = point[p].word, point[p].acronym
-    if word == target:
+    if word == target or (
+        word in _INFLECTIONS and _INFLECTIONS[word] == _INFLECTIONS.get(target)
+    ):
         return 1, 1
     if acronym:
         used = _initials_cover(point, p, word)
@@ -295,6 +302,53 @@ def _phrase_without_negation(answer: list[_Token], point: list[_Token]) -> bool:
     return False
 
 
+def _voice_is_passive(tokens: list[_Token]) -> bool:
+    return any(
+        index > 0 and tokens[index - 1].word in _BE_FORMS
+        for index, _token in enumerate(tokens)
+    )
+
+
+def _passive_reverses_active(answer: list[_Token], point: list[_Token]) -> bool:
+    """The point is active, and the answer's passive makes the point's
+    subject the patient ("Santa Anna was defeated by the Texans" does not
+    cover "Santa Anna defeated the Texans"). A passive point is left to the
+    word-order check (R6-NEW-c)."""
+    if _voice_is_passive(point):
+        return False
+    needed = [
+        token.word
+        for token in point
+        if token.word in _NEGATION or token.word not in _STOP
+    ]
+    if not needed:
+        return False
+    participle = next(
+        (
+            index
+            for index, token in enumerate(answer)
+            if index > 0
+            and answer[index - 1].word in _BE_FORMS
+            and token.word in needed
+        ),
+        None,
+    )
+    if participle is None:
+        return False
+    end = len(answer)
+    by_at = None
+    for index in range(participle + 1, len(answer)):
+        if answer[index].new_clause or answer[index].word in _CLAUSE_BARRIER:
+            end = index
+            break
+        if answer[index].word == "by":
+            by_at = index
+    if by_at is None:
+        return True
+    agent = {token.word for token in answer[by_at + 1 : end] if token.word not in _STOP}
+    return needed[0] not in agent
+
+
 def _claims_in_order(answer: list[_Token], point: list[_Token]) -> bool:
     """Every needed word of the point, in order. Words the answer may drop
     (articles, auxiliaries) are skipped; a reversed or scattered claim is
@@ -325,7 +379,9 @@ def _claims_in_order(answer: list[_Token], point: list[_Token]) -> bool:
             for word in (token.word for token in needed)
             if word in _NEGATION
         )
-    return not any(_negated_before(answer, at) for at in matched)
+    if any(_negated_before(answer, at) for at in matched):
+        return False
+    return not _passive_reverses_active(answer, point)
 
 
 def _passive_permutation(answer: list[_Token], point: list[_Token]) -> bool:
@@ -353,12 +409,8 @@ def _passive_permutation(answer: list[_Token], point: list[_Token]) -> bool:
             break
     if not passive:
         return False
-    if "by" in answer_words:
-        # The point's subject is the agent of a passive restatement: it must sit
-        # after "by", not before it, or the roles are reversed.
-        last_by = max(i for i, word in enumerate(answer_words) if word == "by")
-        if needed_words[0] in answer_words[:last_by]:
-            return False
+    if _passive_reverses_active(answer, point):
+        return False
     if any(token.word in _NEGATION for token in point):
         return all(
             token.word in answer_words for token in point if token.word in _NEGATION

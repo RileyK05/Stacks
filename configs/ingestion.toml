@@ -5,8 +5,9 @@ retry_backoff_multiplier = 2.0
 # The ingestion worker's own poll interval (review catch #7: it was
 # sharing lifecycle's maintenance_interval_seconds = 3600, so uploads
 # waited up to an hour). This knob is the ingestion loop's; the worker
-# wakes on upload regardless (an asyncio Event set by the upload path).
-poll_interval_seconds = 5
+# wakes on upload regardless (an asyncio Event set by the upload path),
+# so this is only the fallback for work queued some other way.
+poll_interval_seconds = 30
 
 # OCR rasterization for image-only PDFs (the multimodal model does the
 # recognition; these bound how much we render before calling it). A scan

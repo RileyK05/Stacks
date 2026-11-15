@@ -43,7 +43,9 @@ class WorkModel(BaseModel):
 class DocumentInput(WorkModel):
     title: str = Field(min_length=1, max_length=300)
     text: str = Field(min_length=1, max_length=300000)
-    origin: Literal["paste", "file", "accessibility", "screen", "office"] = "paste"
+    origin: Literal["paste", "file", "accessibility", "screen", "office", "browser"] = (
+        "paste"
+    )
     external_id: str = Field(default="", max_length=2000)
     coverage: Literal["document", "partial", "unknown"] = "unknown"
     warnings: list[str] = Field(default_factory=list, max_length=30)

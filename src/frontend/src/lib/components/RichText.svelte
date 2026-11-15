@@ -1,6 +1,11 @@
+<script module lang="ts">
+  let renderer: Promise<typeof import('$lib/utils/render')> | undefined;
+  const loadRenderer = () => (renderer ??= import('$lib/utils/render'));
+</script>
+
 <script lang="ts">
   import 'katex/dist/katex.min.css';
-  import { linkCitationTitles, renderRichText, type CitationTitle } from '$lib/utils/render';
+  import type { CitationTitle } from '$lib/utils/render';
 
   interface Props {
     text: string;
@@ -9,10 +14,22 @@
   }
 
   let { text, class: className = '', sources = [] }: Props = $props();
-
-  const html = $derived(renderRichText(linkCitationTitles(text, sources)));
 </script>
 
 <div class="prose prose-sm max-w-none break-words text-fg-soft {className}">
-  {@html html}
+  {#snippet plainText()}
+    <div class="whitespace-pre-wrap">{text}</div>
+  {/snippet}
+  {#await loadRenderer()}
+    {@render plainText()}
+  {:then { linkCitationTitles, renderRichText }}
+    {@const html = renderRichText(linkCitationTitles(text, sources))}
+    {#if html === null}
+      {@render plainText()}
+    {:else}
+      {@html html}
+    {/if}
+  {:catch}
+    {@render plainText()}
+  {/await}
 </div>

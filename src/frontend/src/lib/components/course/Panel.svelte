@@ -8,7 +8,6 @@
   import Spinner from '$lib/components/Spinner.svelte';
   import WorkspaceHtmlView from '$lib/components/WorkspaceHtmlView.svelte';
   import MindMapView from '$lib/components/MindMapView.svelte';
-  import ArtifactContent from '$lib/components/artifacts/ArtifactContent.svelte';
   import { KIND_ICONS, type ArtifactKind } from '$lib/stores/artifact.svelte';
   import { materialSources, type CourseChats } from '$lib/stores/chat.svelte';
   import type { PanelState } from '$lib/stores/panel.svelte';
@@ -85,6 +84,7 @@
   const activeTab = $derived(
     tabs.find((tab) => tab.id === activeTabId) ?? tabs[0] ?? null
   );
+  const loadArtifactContent = () => import('$lib/components/artifacts/ArtifactContent.svelte');
   const activeArtifact = $derived(activeTab?.isArtifact ? panel.active : null);
   const activeCanvas = $derived(activeTab?.isArtifact ? null : canvas.active);
 
@@ -241,16 +241,22 @@
         {#if activeArtifact.open.recoveryError}
           <p role="status" class="rounded-lg border border-danger/30 bg-danger-soft px-3 py-2 text-[12px] text-danger-text">Local recovery status: {activeArtifact.open.recoveryError instanceof Error ? activeArtifact.open.recoveryError.message : 'Could not persist or read this draft.'}</p>
         {/if}
-        <ArtifactContent
-          kind={activeArtifact.kind}
-          title={activeArtifact.open.title}
-          content={activeArtifact.open.content}
-          mapContext={{ courseId, origin: { artifact_id: activeArtifact.artifactId, artifact_version: activeArtifact.open.artifact.version, item_index: 0 }, ready: !activeArtifact.open.dirty && !activeArtifact.open.saving && !activeArtifact.open.conflict }}
-          mapSources={activeArtifact.open.citations.map(c => c.citation)}
-          ongenerated={onartifactsaved}
-          practice={{ courseId: activeArtifact.open.courseId, artifactId: activeArtifact.artifactId, version: activeArtifact.open.artifact.version, ready: !activeArtifact.open.dirty && !activeArtifact.open.saving && !activeArtifact.open.conflict }}
-          onchange={() => activeArtifact.open.touch()}
-        />
+        {#await loadArtifactContent()}
+          <p class="text-sm text-subtle">Opening artifact…</p>
+        {:then { default: ArtifactContent }}
+          <ArtifactContent
+            kind={activeArtifact.kind}
+            title={activeArtifact.open.title}
+            content={activeArtifact.open.content}
+            mapContext={{ courseId, origin: { artifact_id: activeArtifact.artifactId, artifact_version: activeArtifact.open.artifact.version, item_index: 0 }, ready: !activeArtifact.open.dirty && !activeArtifact.open.saving && !activeArtifact.open.conflict }}
+            mapSources={activeArtifact.open.citations.map(c => c.citation)}
+            ongenerated={onartifactsaved}
+            practice={{ courseId: activeArtifact.open.courseId, artifactId: activeArtifact.artifactId, version: activeArtifact.open.artifact.version, ready: !activeArtifact.open.dirty && !activeArtifact.open.saving && !activeArtifact.open.conflict }}
+            onchange={() => activeArtifact.open.touch()}
+          />
+        {:catch}
+          <p class="text-sm text-danger-text">Could not open the artifact editor. Reload Stacks and try again.</p>
+        {/await}
       </div>
     {/if}
   {:else if activeCanvas}

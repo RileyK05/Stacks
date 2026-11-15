@@ -47,6 +47,8 @@ then launches `src.backend.serve`:
 - The backend binds a free loopback port and prints `STACKS_PORT=<port>`.
 - The shell waits for `/api/health`, then gives the URL and a random per-launch
   token to its own webviews through `backend_info`.
+- When the child exits, the shell invalidates readiness so restarting starts a
+  new backend.
 - API requests carry the token in `X-App-Token`.
 - Closing backend stdin requests a clean shutdown. The shell kills the child if
   it does not stop within the shutdown deadline.
@@ -118,13 +120,21 @@ journey remains the B-10 native gate.
 
 ## 4. Ingestion
 
-The version-5 pipeline runs extraction, OCR when required, passage preparation,
+The version-6 pipeline runs extraction, OCR when required, passage preparation,
 and atomic index publication. Parsing and encoding run outside the write
 transaction. Publication checks the live source/course and previous revision,
 then replaces locators, parents, passages and window vectors together. A failed
 replacement leaves the previous usable index and saved citations intact.
 Each prepared publication has a unique revision, even on unchanged text, so an
 older preparation cannot overwrite a newer result. Passage IDs remain stable.
+Reindexing reuses validated search vectors from the prior revision when the
+window text, pinned encoder and document prefix match.
+PDF pages are read by pypdf and pypdfium2, and the better page wins. A page
+with three or more rows whose cells line up takes pypdf's layout text, which
+keeps table cells apart, unless that text breaks words the plain text has
+whole: a chart's data rows beside prose look like a table, while layout mode
+splits a kerned heading ("Unau th ori zed") and weaves the prose into the
+chart's column.
 The source picker exposes the prior usable index during a failed/pending refresh;
 deleting the last explicitly selected source leaves an empty scope until the
 student chooses again. Cache fingerprints follow active index revisions.
@@ -141,11 +151,133 @@ Unmarked or ambiguous structures still need evaluation on real materials.
 
 `configs/passages.toml` owns structural/semantic boundaries and token limits.
 The installed encoder can propose breaks between ordinary paragraphs; failure
-falls back to structure with a recorded warning. Long logical units retain one
+falls back to structure with a recorded warning. A boundary is encoded only
+when the merge loop could use its score: neighbors too large to join under
+`target_tokens`, or cut by structure, are split without it, and a block that
+joins neither neighbor is encoded once, as its own search window. Ordinary
+files encode the same text as before; a long document no longer encodes most
+of it twice once the 512-vector window cache is full (an invented
+600-paragraph textbook: 390k tokens to 195k, identical passages). Long logical units retain one
 identity while overlapping bounded windows provide searchable vectors. Window
 encoding uses the encoder's untruncated tokenizer, never a character-to-token
 estimate. ONNX embeddings and reranking run in process; Torch remains a
-development-only parity tool.
+development-only parity tool. The two encoders hold 0.7 GB or more once
+loaded (ONNX Runtime keeps its peak buffers in an arena until the session is
+dropped), so `provider.release_encoders_forever` frees them after
+`release_after_idle_seconds` (configs/embeddings.toml, 300) without a call. An
+in-use count guards the release, so an indexing pass is never unloaded under
+it; the next search or upload loads them again. The bundled llama-server runs
+with `--sleep-idle-seconds` and a bounded `--cache-ram` (configs/runtime.toml):
+asleep, it frees the weights and KV cache but keeps its process, port and
+`/health`, so the supervisor sees no crash and the next request wakes it.
+`serve.py` limits OpenBLAS to one thread before numpy loads; numpy only scores
+vectors here, and each OpenBLAS thread reserves about 32 MB. Windows runs a
+windowless background process such as the backend in EcoQoS, on its
+efficiency cores, which on battery cut the embedder to a tenth of its speed.
+`common/power.py` counts work someone waits on (an encoder call, a source
+being indexed) and opts the process out of execution-speed throttling only
+while that count is above zero, unless Battery Saver is on. Each encoder
+session uses half the logical cores (`[cpu] encoder_threads`), and
+llama-server splits `--threads` (half, for memory-bound generation) from
+`--threads-batch` (all but one, for the prompt): one thread per core made
+every step wait for the slowest core.
+
+The encoders run on a GPU when one works (`common/accelerators.py`,
+`[device]` in configs/embeddings.toml). Candidates come from the installed
+ONNX Runtime build: CUDA, MIGraphX or ROCm when the build includes them
+(developer installs of `onnxruntime-gpu` or AMD's builds; the app does not
+ship vendor runtimes), then DirectML from the Windows ML build, which the
+Windows app ships and which runs on Intel Arc, AMD and NVIDIA GPUs alike.
+DirectML is offered only when Windows lists a hardware GPU for it, so a
+machine with software rendering only stays on the CPU. `encoders._place`
+treats a GPU as usable only when ONNX Runtime really placed the session on it
+(it silently retries on the CPU when a provider fails) and, the first time,
+when fixed probe inputs give the CPU's output (cosine 0.9999 for vectors,
+logits within 0.05 in the same order). The verdict is stored per provider,
+device, ONNX Runtime version and model in `models/encoders/devices.json`; a
+failure is retried after a week or an update, and a problem writing our own
+files is not counted against the GPU. A GPU run that fails later (driver
+reset, out of memory) switches that encoder to the CPU and retries the batch,
+and the rest of the process stays on the CPU. DirectML does not implement
+ONNX's `Gelu`, which ran all 22 of the embedder's activations on the CPU with
+a copy each way; `common/onnx_graph.py` rewrites exact Gelu as
+`0.5·x·(1+erf(x/√2))` by editing the protobuf directly (no `onnx` package) into
+a small `model.gpu-<hash>.onnx` beside the original that reads the same
+weights file.
+
+After indexing, a type change or a removal, the course's syllabus text is read
+again for two kinds of derived data (`common/syllabus_sync.py`): the weeks each
+reading belongs to, and the course's assessments (`common/assessments.py`,
+migration 026). An assessment comes from a grade breakdown of two or more
+"title weight%" lines, matched by normalized title to dated outline lines
+("September 30: FIRST EXAMINATION"), or from a dated line that names graded
+work. A letter-grade scale, prose that mentions a percentage, and "No Class" or
+review-session lines are not assessments. Undated months take their year from
+the term ("Fall 2026" in the text, a filename code such as `F26`, or the upload
+date). Each derived row keeps the lines and pages it was read from. Its
+`syllabus_key` (the normalized title) is its identity across refreshes: editing
+its title, kind, date, time or weight makes it hand-set, which the refresh then
+leaves alone, and dismissing it leaves a tombstone. A grade or done state is
+progress, not a definition, so the row still follows the syllabus. A refresh
+never deletes a row that carries progress. The Assessments tab edits these rows
+and shows the grade so far (only graded, weighted work counts toward it);
+`GET /assessments/upcoming` lists open, dated work across live courses. Course
+exports carry hand-set rows and rows with progress, while untouched syllabus
+rows are derived again on import.
+
+A course can follow a Canvas course (`src/backend/canvas/`, migration 027).
+The student connects once in Settings with their school's Canvas address,
+in one of two ways. Where the school allows personal access tokens, they
+paste one. Where it does not, **Sign in to Canvas** opens the school's
+Canvas in a window of the desktop shell (`src-tauri/src/canvas.rs`); the
+student signs in there with the school's own SSO, and the shell reads that
+window's cookies for the Canvas site (`cookies_for_url`, from an async
+command: a synchronous one deadlocks WebView2) and hands them to
+`PUT /canvas/session`. The window's label is in no capability file, so the
+remote page can call no command, and it keeps its own WebView2 profile.
+Either credential is checked against `GET /users/self` and kept in the OS
+credential store, never in SQLite; connecting one way forgets the other.
+The client signs requests with `Authorization: Bearer` or `Cookie`
+accordingly, strips the `while(1);` guard Canvas puts before JSON it answers
+to a session, and reads a 401 with status `unauthenticated` (or a redirect to
+`/login`) as an ended sign-in. A session is read-only twice over: Canvas
+refuses any change made with a session unless it carries the page's CSRF
+token, which Stacks never sends. The client is read-only by
+construction: it has no method but GET, because a Canvas token can do
+anything its user can, so the guarantee has to live in Stacks. The token is
+sent only to the Canvas host; pagination links and file redirects to another
+host (Canvas serves files from a CDN) are followed without it. Importing a
+Canvas course creates a course and links it (`canvas_courses`); a sync then
+runs on a worker thread, one sync at a time, and stores:
+
+- files (the course's Files, or the files its modules link when the Files
+  page is hidden from students) through the normal upload path, so they are
+  deduplicated by content, sniffed for type and queued for indexing. A file
+  already picked by hand is adopted, not duplicated;
+- module pages and the syllabus page, converted from HTML to Markdown (the
+  syllabus as a syllabus source, so the outline and assessment readers see
+  it);
+- the week of each module that names one ("Week 3: Parties") as week origin
+  `canvas`, ranked user > canvas > filename > syllabus: the module is this
+  term's placement, while a filename may be reused from an earlier term;
+- assignments as assessments of origin `canvas`, weighted as the gradebook
+  computes the course grade (a group's weight split by points, or each
+  assignment's share of all points; drop rules are not modeled).
+
+Each file and page is remembered with Canvas's version (`canvas_items`), so
+the next sync downloads only what changed. A changed file replaces its old
+source, carrying the student's type and hand-set weeks over. A source the
+student deletes leaves its `canvas_items` row with no source (ON DELETE SET
+NULL), and the sync does not bring it back. Canvas outranks the syllabus for
+assessments: a Canvas assignment takes over the syllabus row that names it
+(keeping its id, progress and evidence), and a syllabus line that a Canvas
+assignment or assignment group covers ("Lecture Attendance" and the group
+"Attendance") is no longer derived. A hand edit makes a Canvas row the
+student's, and `canvas_definition` lets "Use Canvas" restore it offline.
+`grade_origin` records who entered each grade: a Canvas regrade arrives, and
+a typed grade is never overwritten. An assignment Canvas drops is removed, or
+kept as the student's when it carries progress or edits. Unlinking keeps
+everything synced. A course export carries Canvas rows as the student's own.
 
 ## 5. Retrieval and grounding
 
@@ -156,21 +288,68 @@ to their owning passage, and candidates whose normalized text is identical
 collapse to one (their layers merge). Nearby context stays within the same
 source parent, uses encoder continuity when available, and preserves explicit
 qualifications.
+Vector search scans bounded batches and retains each passage's best window.
+Opening a course or a saved chat with searchable passages can preload the
+verified local embedding encoder after sending the response. A missing model
+is downloaded only when an operation actually needs it. A cached answer skips
+both query embedding and generation. Reranking groups inputs by token length
+within the candidate pool to cut padding, then restores scores to candidate
+order. Passage and locator metadata are loaded for the material the tutor reads.
 
 Explicit references in a question are routed before searching: a named label
 ("Table 2.2") is pinned as an FTS5 phrase ahead of the fused result, and a
-named week ("Week 3", "Weeks 1-5") narrows the search to sources whose
-filenames carry that week, failing open when none match. A follow-up that names
-such an address is searched on its own, not with the earlier questions. These
-filters are tunable under `[route]` in `configs/retrieval.toml`.
+named week ("Week 3", "Weeks 1-5", "Weeks 1, 2 and 3") narrows the search to
+the sources placed in that week, failing open when none match. A source's weeks
+come from `source_weeks` (`common/source_weeks.py`), in precedence order: weeks
+set by hand in the Sources panel, a week in the filename ("Week3_Sep9.pdf"),
+then weeks matched from the syllabus outline (`common/syllabus_outline.py`). The
+outline match reads each "Week N" heading's reading entries and places a file
+whose name carries the entry's first-author surname and year, using page or
+chapter ranges to choose between an author's entries; a file it cannot place
+precisely (a textbook read most weeks) gets no week. A source can have several
+weeks. Syllabus weeks are recomputed after indexing, a type change, or a
+removal; only hand-set weeks travel in a `.course` export. A named kind of
+source narrows within that week: "readings" or "articles" (or "the Ortiz
+reading") keeps textbook and notes sources, "slides" or "lecture" keeps slides,
+and "not the lecture" excludes them. Naming both kinds narrows nothing, and a
+kind with no source of that type fails open. A kind alone does not make a
+follow-up self-contained. A name mentioned as an author ("the Fraga reading",
+"Fraga's argument", "according to Fraga", "what does Fraga mean") narrows
+within the kind to readings whose filename starts with that whole name
+("Mora" is not "Morales"); slides and the syllabus name no author. A name that
+matches no filename, or a question that also reaches past it ("the other
+readings", "the lecture"), narrows nothing. A resolved author, like a named
+week or label, also skips the tutor's relevance gate. A label
+pin is not narrowed by a week named in the same question. A duration ("2 weeks
+3 hours") is not a week address. A follow-up that names such an address is
+searched on its own, not with the earlier questions. A quiz or study guide
+whose subject is only that week span is answered from a spread of the matching
+sources, not from a keyword search for "exam". These filters are tunable under
+`[route]` in `configs/retrieval.toml`.
 
 Reranking chooses anchors; their related context travels with them rather than
-competing independently against the question. Two modes share one merge step
-(`[rerank] mode`): `top_k` (the default) keeps the fused order trimmed to
-`generation_k`; `score` scores the whole wide pool and keeps what clears a
-relevance floor (`min_score`, `max_drop`), falling back to `top_k` if the
-reranker is unavailable. Pinned label passages survive both. `score` ships off
-until its floor is calibrated with `scripts/calibrate_rerank.py`.
+competing independently against the question. Fusion keeps `final_k` candidates
+(wide enough that a strong embedding hit is not cut before it is scored), and
+admits up to `embedding_only_quota` passages that only the embedding seam found:
+a title page that says each search word once ranks low by keyword but can be
+the best passage in the course. Two
+modes share one merge step (`[rerank] mode`): `top_k` (the default) keeps the
+fused order trimmed to `generation_k`; `score` scores the whole wide pool and
+keeps what clears a relevance floor (`min_score`, `max_drop`), also capped at
+`generation_k`, falling back to `top_k` if the reranker is unavailable. Pinned
+label passages survive both. `score` ships off until its floor is calibrated
+with `scripts/calibrate_rerank.py`. An answer that does not see the fact says
+it could not find it in the passages retrieved for the question.
+
+The tutor's answer path also applies a relevance gate (`relevance_floor`, in
+either mode): when the best candidate scores below it, the turn is recorded as
+"nothing relevant" instead of answered from unrelated passages. It is a gate,
+not a filter: once one passage clears it, selection is unchanged, because the
+encoder can score the right passage low on a task request. Candidates are
+scored against the search text (the follow-up joined with the earlier
+question), not the raw follow-up. A question that names a week or a label, or
+that pins a label passage, skips the gate, and an unavailable reranker never
+refuses. Edits, essay critique and the Office assistant do not ask for it.
 
 The generation material budget and per-passage limit are separate from logical
 passage size. A long unit is read from its best matching window and labeled
@@ -217,11 +396,31 @@ correct; independently reviewed acceptance remains B-06/B-07.
 The tutor frames a request, retrieves allowed course material, builds a fenced
 prompt, calls the selected provider, validates citations, and returns text plus
 citation metadata.
+Plain answers place numbered evidence before chat history and the question.
+The local runner can reuse their shared prompt prefix on follow-ups that
+retrieve the same evidence in the same order. Passage IDs stay in the trace,
+where the numbered citations map back to their original locations.
+An uncited substantive answer gets one bounded citation retry. A reply that
+still lacks citations is withheld and skipped by the answer cache. Explicit
+missing-evidence replies and graded-work steering can be uncited.
+
+Desktop chat streams progress and completed paragraphs with in-range citations
+when the provider streams text. The final answer and source links appear after
+validation and the saved turn commits. Stop closes the upstream HTTP request.
+An interrupted turn rolls back before it commits, and a provider request that
+ended without reported usage is marked accordingly in the usage ledger.
 
 Saved conversations retain raw turns and a rolling summary for limited model
-contexts. Workspace blocks can produce validated quizzes, documents, HTML,
+contexts. After the first summary, three older exchanges are folded per call.
+Pending exchanges remain in the prompt within a bounded recent window, and
+only one summary can run per conversation at a time. Source-scope changes
+still trigger topic-only summaries. Workspace blocks can produce validated quizzes, documents, HTML,
 code, sheets, and slide decks; the frontend renders them but never executes
 model-authored code.
+Quiz generation checks the requested count after validation and practice
+selection. A repair carries forward valid questions and asks for the missing
+count. The tutor accepts the observed MiniMax quiz and sheet field shapes,
+then validates the normalized content with the same citation and answer gates.
 
 When the student changes a chat's source selection (or a selected source is
 deleted), the conversation records a scope revision at the last message
@@ -254,6 +453,36 @@ recovery or establish academic correctness.
 contract. The companion therefore shares the same source-grounding and graded
 work rules as the Office pane. Saved document assistance uses work sessions described in section 13.
 The legacy selection-assistance endpoint remains separate.
+
+### Collaborative Course Browser
+
+The course workspace includes a `Browser` tab (`BrowserPanel.svelte`) paired on desktop
+with a dedicated Tauri v2 secondary window (`stacks-browser` in `src-tauri/src/browser.rs`).
+The window keeps a separate persistent web profile directory (`stacks-browser` under app
+local data) so university SSO logins persist across sessions while remaining excluded from
+Tauri capability grants (remote sites have zero Tauri IPC access). An injected initialization
+script (`HARNESS_JS`) adds a Shadow DOM collaboration pill and extracts page text, selection,
+and numbered interactive elements `[1]..[N]` while respecting human input (signaling takeover
+when the user clicks, types, or scrolls during an agent step).
+
+The backend exposes four collaborative browser routes under `/api/courses/{course_id}/browser/`:
+
+- `POST /inspect`: Validates HTTP/HTTPS public URLs (blocking private, loopback, link-local,
+  and metadata addresses), merges live DOM snapshots or fetches remote HTML/PDF pages, and
+  returns Markdown content, numbered elements, login detection (`needs_login`), and graded-page
+  signals (`is_graded_page`).
+- `POST /clip`: Imports the current webpage (as Markdown) or remote PDF into course sources via
+  `sources_repo.upload_source` and triggers background ingestion.
+- `POST /connect-work`: Creates or updates a `WorkSession` with `origin="browser"` and
+  `external_id` set to the active URL so `WorkCompanion` tutors alongside the open webpage.
+- `POST /step`: Plans one bounded computer-use action (`navigate`, `click`, `type`, `scroll`,
+  `highlight`, `clip_source`, `hand_off`, `done`) using `[prompt.browser_agent]` wrapped in
+  `grounded_prompt`. The planner sees bounded, goal-ranked page excerpts, compact numbered
+  controls, and recent actions for the current goal. Direct requests to save the current page
+  and direct scroll requests in preview-only mode skip model generation. A terminal clip
+  completes once the source is saved. Human takeover requests, login pages, graded goals
+  (`is_graded_request`), and graded submission controls (`is_submit_or_graded`) trigger immediate
+  hand-off or refusal.
 
 ## 7. Artifacts
 
@@ -373,6 +602,7 @@ cannot reset them. Composition, artifact proposals and each OCR batch open an
 operation; ordinary tutor/quiz-help/Office/companion calls open one at the provider.
 Provider choice is pinned per task class/explicit choice until the operation ends.
 A successful rate-limit fallback remains visible on later repair results.
+The MiniMax M3.1 Flash profile returns the rate-limit error without changing models.
 
 Model profiles specify preferred output and optional output/context limits.
 The bundled runtime's actual 8,192-token context allocation takes precedence over
@@ -900,11 +1130,19 @@ low-quality pages request OCR ahead of blank pages. OCR keeps page identities an
 uses bounded batches: four pages, eight million pixels per rendered page and twelve
 million bytes of encoded request images by default. Ambiguous separators leave
 pages unresolved; failures preserve usable mixed-PDF text and record warnings.
-Bitmap/PIL resources close. Pipeline 6 / structured-v3 normalization precedes
-locator offsets; blank passages are not embedded or published. Sources must be
-reindexed to receive these changes.
+Stored PDFs and Office documents use bounded seekable streams. Generic upload
+MIME types are resolved from the filename, and a successful reindex corrects
+an older misclassified source. Spreadsheet formulas are retained with their
+cached values when available. Missing cached values are marked in the text.
+Successfully recognized pages are checkpointed by source, OCR route, prompt and
+render settings. A retry picks up remaining pages. A complete publication clears
+the checkpoints, and reduced backups omit them. Pipeline 6 / structured-v4
+normalization precedes locator offsets. Blank passages are skipped during encoding
+and publication. Sources must be reindexed to receive those normalization changes.
 Ingestion claims one source at a time, heartbeats long stages and records retry
 and failure history. Late failure cannot replace an already published index.
+Course export verifies original source hashes and discards the partial archive
+if stored bytes differ from an upload.
 
 Citation validation and renumbering share a parser for compound/range markers
 that excludes literal Markdown code. Workspace options and sheet cells are
@@ -1002,3 +1240,55 @@ uncompiled in this pass; semantic and installed-platform acceptance remains
 open. Backend startup/restart failure has an explicit retry path, and slow
 shutdown/readiness waits run outside the shell's short backend-state mutex. API
 connection generations reject stale credentials/ports after library activation.
+
+## 17. Study assistant
+
+The Assistant page is a chat over every course at once (`src/backend/assistant`,
+`/assistant/*`, migration 028). Course chats answer from one course's material;
+the assistant works one level up: deadlines, grades, practice results, plans,
+search across courses, and a notebook of what it knows about the student.
+
+**Turn.** `loop.run_turn` builds a briefing (notes, courses with their next
+deadline, the thread's rolling summary and last two exchanges), then runs at
+most `MAX_TOOL_STEPS` (3) decide-and-act steps plus a final reply step. Each
+step is one call of the `assistant` task returning
+`{"calls": [{"tool", "ref", "arg"}], "reply"}` under a strict JSON schema;
+up to three calls run per step. The final step's schema has no `calls`, so
+the model cannot spend it on a tool. Small talk goes straight to that schema.
+
+**Router.** `router.route` runs what a request's wording plainly asks for
+before the first call: `plan`, `due`, `grades`, `progress`, an explicit
+"remember that …", and, for a content question about one named (or the only)
+course, a direct hand-off to that course's tutor. Measured with MiniCPM5 2B:
+without it the model answered a study-plan request with a question back,
+claimed to have remembered something without calling the tool, and asked
+permission instead of handing off. Routed lookups save a decide round; a
+routed hand-off makes no assistant call at all.
+
+**Tools** (`tools.py`). One flat call shape for every tool. Each declares
+`material` (reads uploaded text), `writes` (changes the student's things) and
+`terminal` (its result is the reply). Results are one line per item, with
+short handles (`c1`, `s4`, `p2`, `a3`, `n1`, `handles.py`) in place of UUIDs
+and snippets cut near 220 characters; `read` fetches more. `plan` is
+deterministic: a day goes to whatever owes the most preparation per day
+left, and anything due tomorrow that has had no day gets that day.
+
+**Course tutor hand-off.** `tutor` posts the request into a per-thread,
+per-course chat titled "From your assistant" (`assistant_course_chats`) and
+returns that chat's answer as the reply. Citations, workspace items and
+follow-up context stay with the course; the reply links to it.
+
+**Safety.** Notes, courses, the chat and tool results are fenced as data; the
+student's message follows the fence. Once a turn has read course material,
+write tools are refused for the rest of the turn, so text in a file cannot
+make the assistant save a note or add a deadline. Every reply records its
+steps, changes and token use, and the page shows them.
+
+**Notebook.** `assistant_notes`: at most 30 notes of up to 240 characters,
+all in every briefing. A note goes under a course only when the student
+named it; it is removed with the course. Past the cap the oldest
+assistant-written note makes room; the student's own are never dropped.
+
+**Prompt cache.** The instruction and tool list come first and never change;
+tool results are appended last. A local llama-server reuses its cached prefix
+from one step to the next.

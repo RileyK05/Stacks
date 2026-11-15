@@ -13,10 +13,11 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
-from src.backend.common import courses_repo, sources_repo
+from src.backend.common import courses_repo, generation, providers, sources_repo
 from src.backend.common.db import connection
 from src.backend.common.provider import (
     GenerationResult,
+    ModelOutputTruncatedError,
     ProviderRequestRejectedError,
     ProviderUnavailableError,
 )
@@ -112,6 +113,27 @@ def test_worker_indexes_text_sources_and_clears_the_queue(course_id: UUID) -> No
         )
 
 
+def test_worker_continues_after_failure_and_coalesces_graph_refresh(
+    course_id: UUID, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bad = _upload(course_id, b" \n\n ")
+    good = [_upload(course_id, f"Document {i}\n\n{BODY}".encode()) for i in range(4)]
+    refreshed = []
+
+    def refresh(course: UUID) -> None:
+        assert course == course_id
+        refreshed.append(
+            sum(_source_status(source.source_id) == "indexed" for source in good)
+        )
+
+    monkeypatch.setattr(worker, "refresh_course_graph", refresh)
+    assert worker.process_batch(limit=3) == (3, 2)
+    assert _source_status(bad.source_id) == "failed"
+    assert worker.process_batch(limit=3) == (2, 2)
+    assert refreshed == [2, 4]
+    assert all(_queue_row(source.source_id) is None for source in [bad, *good])
+
+
 def test_mixed_source_indexes_when_malformed_ocr_only_affects_blank_pages(
     course_id: UUID, monkeypatch
 ) -> None:
@@ -162,6 +184,60 @@ def test_mixed_source_indexes_when_malformed_ocr_only_affects_blank_pages(
     ) == (52, 0, 2)
     assert stage["status"] == IngestionStatus.SUCCEEDED.value
     assert stage["error_message"] is None
+
+
+def test_ocr_retry_reuses_successful_pages_until_index_is_complete(
+    course_id: UUID, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pages = ["Original text with sufficient coverage.", "", ""]
+    extracted = ExtractedSource(
+        _join_pages(pages),
+        _pdf_locators(pages),
+        tuple(pages),
+        assess_pages(pages, min_page_chars=20, quality_floor=0.35),
+    )
+    monkeypatch.setattr(extract, "extract", lambda *args, **kwargs: extracted)
+    endpoint = providers.ResolvedProvider("test", "http://fixture", "test", None, True)
+    monkeypatch.setattr(providers, "resolve", lambda task: endpoint)
+    monkeypatch.setattr(
+        extract,
+        "rasterize_pages_with_ids",
+        lambda *args, pages, **kwargs: [
+            RasterizedPage(index, bytes([index])) for index in pages
+        ],
+    )
+    requested: list[tuple[int, ...]] = []
+    failed = True
+
+    def recognize(task, prompt, *, images, **kwargs):
+        with generation.operation() as operation:
+            operation.endpoints[providers.task_class(task).value] = endpoint
+        requested.append(tuple(image[0] for image in images))
+        if failed and len(images) == 1 and images[0] == b"\x02":
+            raise ProviderRequestRejectedError("fixture: second page unavailable")
+        text = "Recognized material contains enough text to index."
+        # Force the same per-page recovery path the real model uses after a bad split.
+        return GenerationResult(text, endpoint.model, 1, 1, endpoint.name)
+
+    monkeypatch.setattr(orchestrator.provider, "generate", recognize)
+    stored = _upload(course_id, b"fixture")
+    with connection() as conn:
+        orchestrator.run_ingestion(conn, stored.source_id, refresh_graph=False)
+        assert requested == [(1, 2), (1,), (2,)]
+        assert conn.execute("SELECT page_index FROM ocr_checkpoints").fetchall() == [
+            {"page_index": 1}
+        ]
+
+        requested.clear()
+        failed = False
+        assert sources_repo.reindex_source(course_id, stored.source_id)
+        orchestrator.run_ingestion(conn, stored.source_id, refresh_graph=False)
+        assert requested == [(2,)]
+        assert conn.execute("SELECT * FROM ocr_checkpoints").fetchall() == []
+        assert (
+            conn.execute("SELECT pages_ocr FROM source_indexes").fetchone()["pages_ocr"]
+            == 2
+        )
 
 
 def test_ocr_batches_continue_after_failure_and_keep_rendered_page_ids(
@@ -245,6 +321,37 @@ def test_missing_rendered_page_id_does_not_shift_ocr_text(monkeypatch) -> None:
         "",
         "third rendered page recognized clearly",
     )
+
+
+def test_ocr_reprompts_with_smaller_batches_after_output_truncation(
+    monkeypatch,
+) -> None:
+    source = orchestrator.SourceRow(uuid4(), uuid4(), "text/plain", "identity")
+    handlers = orchestrator.IngestionHandlers(
+        None, source, ocr_max_pages=8, ocr_scale=1, ocr_batch_pages=4
+    )
+    pages = [RasterizedPage(index, str(index).encode()) for index in range(8)]
+    calls = []
+
+    def generate(*args, images, **kwargs):
+        calls.append(tuple(images))
+        if len(images) > 2 or images == [b"0", b"1"]:
+            raise ModelOutputTruncatedError("length", partial_text="discard this")
+        return GenerationResult(
+            "\n---\n".join(f"Complete page {image.decode()}" for image in images),
+            "test",
+            1,
+            1,
+        )
+
+    monkeypatch.setattr(orchestrator.provider, "generate", generate)
+    recognized = {}
+    failures = []
+    handlers._recognize_batch(pages[:4], recognized, failures)
+    handlers._recognize_batch(pages[4:], recognized, failures)
+    assert [len(batch) for batch in calls] == [4, 2, *([1] * 8)]
+    assert recognized == {index: f"Complete page {index}" for index in range(8)}
+    assert failures == []
 
 
 def test_ocr_retries_only_the_transient_failed_batch(monkeypatch) -> None:
@@ -444,6 +551,40 @@ def test_upload_wakes_the_worker_immediately() -> None:
             worker.process_batch = original
 
     assert asyncio.run(scenario()) < 2.0
+
+
+def test_worker_retries_startup_recovery_before_claiming(
+    course_id: UUID, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = _upload(course_id)
+    _set_claim(source.source_id, datetime.now(UTC), None)
+    recover = worker._recover_at_startup
+    calls = 0
+
+    def recover_once_busy() -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            worker.wakeup()
+            raise RuntimeError("temporary startup failure")
+        recover()
+
+    monkeypatch.setattr(worker, "_recover_at_startup", recover_once_busy)
+
+    async def scenario() -> None:
+        stop = asyncio.Event()
+        task = asyncio.create_task(worker.run_forever(stop))
+        try:
+            async with asyncio.timeout(5):
+                while _source_status(source.source_id) != "indexed":
+                    await asyncio.sleep(0.01)
+        finally:
+            stop.set()
+            await asyncio.wait_for(task, timeout=5)
+
+    asyncio.run(scenario())
+    assert calls == 2
+    assert _queue_row(source.source_id) is None
 
 
 def test_startup_recovery_releases_a_live_looking_claim(course_id: UUID) -> None:

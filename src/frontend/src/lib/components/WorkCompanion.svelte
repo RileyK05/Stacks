@@ -440,6 +440,9 @@
           <div class="flex items-start gap-2"><div class="min-w-0 flex-1"><h1 class="font-medium truncate">{work.title}</h1><p class="text-xs text-muted">{work.purpose} · {work.document ? `Snapshot ${work.revision}` : 'No document connected'}</p></div><button type="button" onclick={removeSession} disabled={busy} aria-label="Delete work session" class="p-1 text-subtle"><Icon name="trash" class="h-4 w-4" /></button></div>
           {#if work.document}
             <p class="text-sm truncate">{work.document.title}</p>
+            {#if work.document.origin === 'browser' && work.document.external_id}
+              <p class="text-xs text-accent-text truncate">Browser source · {work.document.external_id}</p>
+            {/if}
             <p class="text-xs text-muted">{work.document.text.length.toLocaleString()} characters · {work.document.coverage === 'document' ? 'Document text' : 'Partial or unverified capture'} · {new Date(work.document.captured_at).toLocaleString()}</p>
             {#each work.document.warnings as warning}<p class="text-xs text-warning-text">{warning}</p>{/each}
             <details><summary class="cursor-pointer text-xs text-accent-text">Inspect connected text</summary><pre class="mt-2 max-h-64 overflow-y-auto whitespace-pre-wrap text-xs text-muted">{work.document.text}</pre></details>

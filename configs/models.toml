@@ -1,5 +1,5 @@
 [version]
-models_config_version = "2"
+models_config_version = "3"
 
 # Provider presets (docs/plan-local-first.md §7, plan-notebook §4.8): the
 # templates a connection is made from. The user adds connections in

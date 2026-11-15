@@ -14,8 +14,10 @@ from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from src.backend.common import assessments
 from src.backend.common.db import Connection, connection, json_ids
 from src.backend.common.queries import get
+from src.backend.common.schemas.assessments import ArchivedAssessment
 from src.backend.common.schemas.work import ArchivedWork
 from src.backend.common.work_archive import export_work, import_work
 from src.backend.student_model.archive import (
@@ -137,12 +139,14 @@ class Notebook(ArchiveModel):
     artifacts: list[Artifact]
     learning: LearningArchive | None = None
     work_sessions: list[ArchivedWork] = Field(default_factory=list)
+    assessments: list[ArchivedAssessment] = Field(default_factory=list)
 
 
 def export_notebook(course_id: UUID) -> Notebook:
     with connection() as conn:
         study = export_learning(conn, course_id)
         work_sessions = export_work(conn, course_id)
+        graded_work = assessments.export_assessments(conn, course_id)
         conversations: list[Conversation] = []
         cited_ids: set[UUID] = set()
         trace_ids: set[UUID] = set()
@@ -270,6 +274,7 @@ def export_notebook(course_id: UUID) -> Notebook:
         artifacts=artifacts,
         learning=study,
         work_sessions=work_sessions,
+        assessments=graded_work,
     )
 
 
@@ -492,6 +497,7 @@ def import_notebook(
     import_work(
         conn, course_id, notebook.work_sessions, chunk_map, source_map, trace_map
     )
+    assessments.import_assessments(conn, course_id, notebook.assessments, source_map)
 
     from src.backend.common import course_memory
 

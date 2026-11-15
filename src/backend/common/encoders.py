@@ -14,17 +14,24 @@ checks that parity against the torch implementation.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
+import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Timer
 from typing import Any
 
 import numpy as np
+from src.backend.common import accelerators, onnx_graph
+from src.backend.common.accelerators import Placement
 from src.backend.common.config import get_settings
 
 logger = logging.getLogger(__name__)
+_EMBED_BATCH_TIMEOUT_SECONDS = 120
 
 
 @dataclass(frozen=True)
@@ -64,15 +71,23 @@ def encoder_dir(spec: EncoderSpec) -> Path:
     return Path(get_settings().data_dir) / "models" / "encoders" / slug / spec.revision
 
 
-def ensure_files(spec: EncoderSpec) -> Path:
+def ensure_files(spec: EncoderSpec, *, allow_download: bool = True) -> Path:
     """Download (once) and verify every file of an encoder; returns its
     directory. Offline after the first run."""
     import httpx
-    from src.backend.runtime.downloads import download_verified
+    from src.backend.runtime.downloads import download_verified, sha256_of
 
     root = encoder_dir(spec)
     for file in spec.files:
         target = root / file.path
+        if not allow_download:
+            if not target.is_file() or (
+                file.size_bytes is not None and target.stat().st_size != file.size_bytes
+            ):
+                raise FileNotFoundError(target)
+            if file.sha256 and sha256_of(target) != file.sha256:
+                raise ValueError(f"checksum mismatch for {target.name}")
+            continue
         if file.sha256 and file.size_bytes:
             download_verified(
                 spec.url(file), target, sha256=file.sha256, size_bytes=file.size_bytes
@@ -104,15 +119,209 @@ def ensure_files(spec: EncoderSpec) -> Path:
     return root
 
 
-def _session(model_path: Path) -> Any:
+def encoder_threads(configured: int = 0) -> int:
+    """Threads for one ONNX session: the configured count, else half the
+    logical cores. On a hyperthreaded CPU that is one per physical core;
+    on a hybrid laptop (Intel Core Ultra, Apple M) it is about the
+    performance cores. Spreading the work over every core made each step
+    wait for the slowest one: 4 threads matched 7 on a 4+4-core laptop with
+    40% less CPU time."""
+    return configured if configured > 0 else max(1, (os.cpu_count() or 2) // 2)
+
+
+def low_memory_machine(threshold_gb: float) -> bool:
+    """True on a machine with at most `threshold_gb` of RAM (0 = never)."""
+    if threshold_gb <= 0:
+        return False
+    from src.backend.runtime.hardware import detect
+
+    try:
+        return detect().ram_gb <= threshold_gb
+    except (OSError, ValueError):  # an unreadable probe is not a small machine
+        return False
+
+
+def _options(*, lean: bool = False) -> Any:
     import onnxruntime as ort
+    from src.backend.common.embeddings_config import load_embedding_policy
 
     options = ort.SessionOptions()
-    options.intra_op_num_threads = max(1, (os.cpu_count() or 2) - 1)
-    options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-    return ort.InferenceSession(
-        str(model_path), sess_options=options, providers=["CPUExecutionProvider"]
+    options.intra_op_num_threads = encoder_threads(
+        load_embedding_policy().encoder_threads
     )
+    options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    options.add_session_config_entry("session.force_spinning_stop", "1")
+    # The CPU arena grows to the largest batch it has served and never
+    # shrinks: granite-r2 held 260 MB more after 96 passages with it, at the
+    # same speed without it (measured on CPU; DirectML has its own allocator).
+    options.enable_cpu_mem_arena = False
+    if lean:
+        # Prepacking copies every weight into a matmul-friendly layout, so
+        # the model sits in memory twice as private pages. Without it the
+        # weights stay mapped from the model file, which Windows can drop
+        # under pressure instead of paging out: 500 MB less committed memory
+        # for about 20% slower embedding.
+        options.add_session_config_entry("session.disable_prepacking", "1")
+    return options
+
+
+def _session(model_path: Path) -> Any:
+    import onnxruntime as ort
+    from src.backend.common.embeddings_config import load_embedding_policy
+
+    lean = low_memory_machine(load_embedding_policy().lean_at_or_below_ram_gb)
+    return ort.InferenceSession(
+        str(model_path), sess_options=_options(lean=lean), providers=[accelerators.CPU]
+    )
+
+
+def _gpu_session(model_path: Path, provider: str, preference: str) -> Any:
+    import onnxruntime as ort
+
+    options = _options()
+    if provider == accelerators.DIRECTML:
+        # DirectML requires both (ONNX Runtime's DirectML notes).
+        options.enable_mem_pattern = False
+        options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+    return ort.InferenceSession(
+        str(model_path),
+        sess_options=options,
+        providers=[
+            (provider, accelerators.provider_options(provider, preference)),
+            accelerators.CPU,
+        ],
+    )
+
+
+def _gpu_model_path(model_path: Path) -> Path:
+    """The graph DirectML can run whole: exact Gelu rewritten as erf
+    (onnx_graph). Written once beside the original, so it keeps reading the
+    same weights file; the original when there is nothing to rewrite."""
+    data = model_path.read_bytes()
+    target = model_path.with_name(
+        f"{model_path.stem}.gpu-{hashlib.sha256(data).hexdigest()[:12]}.onnx"
+    )
+    if target.is_file():
+        return target
+    rewritten, count = onnx_graph.rewrite_exact_gelu(data)
+    if not count:
+        return model_path
+    partial = target.with_name(target.name + ".part")
+    partial.write_bytes(rewritten)
+    partial.replace(target)
+    return target
+
+
+def _place(
+    model_path: Path,
+    model: str,
+    probe: Callable[[Any], np.ndarray],
+    matches: Callable[[np.ndarray, np.ndarray], bool],
+) -> tuple[Any, Placement]:
+    """Open the encoder on the best device that works (accelerators).
+
+    A GPU is used only when ONNX Runtime really placed the model on it (it
+    silently retries on the CPU when a provider fails to start) and, the
+    first time, when its probe output matches the CPU's. Anything else falls
+    through to the next device and finally the CPU, so an encoder always
+    opens."""
+    from src.backend.common.embeddings_config import load_embedding_policy
+
+    policy = load_embedding_policy()
+    if policy.encoder_device != "cpu":
+        for placement in accelerators.candidates(preference=policy.gpu_preference):
+            known = accelerators.verdict(placement, model)
+            if known is False and policy.encoder_device == "auto":
+                continue
+            path = model_path
+            if placement.provider == accelerators.DIRECTML:
+                try:
+                    path = _gpu_model_path(model_path)
+                except (OSError, ValueError):
+                    # Our file could not be written or read (disk full, a
+                    # path past Windows' length limit): not the GPU's fault,
+                    # so nothing is remembered and the next load tries again.
+                    logger.warning(
+                        "could not prepare %s for %s; using the CPU this time",
+                        model,
+                        placement.device,
+                        exc_info=True,
+                    )
+                    continue
+            try:
+                session = _gpu_session(path, placement.provider, policy.gpu_preference)
+                actual = session.get_providers()[0]
+                if actual != placement.provider:
+                    raise RuntimeError(f"ONNX Runtime fell back to {actual}")
+                if known is not True:
+                    reference = _session(model_path)
+                    expected, got = probe(reference), probe(session)
+                    del reference
+                    if not matches(expected, got):
+                        accelerators.remember(
+                            placement, model, False, "output differed from the CPU"
+                        )
+                        logger.warning(
+                            "%s gave different results on %s; using another device",
+                            model,
+                            placement.device,
+                        )
+                        continue
+                    accelerators.remember(placement, model, True)
+                logger.info(
+                    "%s runs on %s (%s)", model, placement.device, placement.provider
+                )
+                return session, placement
+            except Exception as err:  # noqa: BLE001 - any GPU failure falls back
+                logger.warning(
+                    "could not run %s on %s; trying the next device",
+                    model,
+                    placement.device,
+                    exc_info=True,
+                )
+                accelerators.remember(
+                    placement, model, False, f"{type(err).__name__}: {err}"
+                )
+    return _session(model_path), accelerators.CPU_PLACEMENT
+
+
+def _probe_run(
+    session: Any, encodings: list[Any], padding: dict[str, Any]
+) -> np.ndarray:
+    width = max(len(encoding) for encoding in encodings)
+    for encoding in encodings:
+        encoding.pad(width, **padding)
+    return np.asarray(session.run(None, _feeds(session, encodings))[0])
+
+
+def _same_vectors(expected: np.ndarray, got: np.ndarray) -> bool:
+    """Every probe vector points the same way (cosine 0.9999 or more)."""
+    return (
+        expected.shape == got.shape
+        and bool(np.isfinite(got).all())
+        and float(np.min(np.sum(expected * got, axis=1))) >= 0.9999
+    )
+
+
+def _same_scores(expected: np.ndarray, got: np.ndarray) -> bool:
+    """Logits within 0.05 of each other, in the same order."""
+    first, second = expected.reshape(-1), got.reshape(-1)
+    return (
+        first.shape == second.shape
+        and bool(np.isfinite(second).all())
+        and float(np.max(np.abs(first - second))) <= 0.05
+        and list(np.argsort(-first)) == list(np.argsort(-second))
+    )
+
+
+_PROBE_TEXTS = (
+    "Carrying capacity limits how far a population can grow.",
+    "Week 3",
+    "Keystone predators hold grazers in check, so plants recover along the "
+    "river and the whole food web shifts. " * 6,
+)
+# Guards a switch from a failed GPU session to the CPU.
+_SWAP_LOCK = threading.Lock()
 
 
 def _tokenizer(root: Path, spec: EncoderSpec, max_length: int) -> Any:
@@ -153,16 +362,47 @@ def _feeds(session: Any, encodings: list[Any]) -> dict[str, np.ndarray]:
 class OnnxEmbedder:
     """Sentence embeddings: transformer → CLS token → L2-normalize."""
 
-    def __init__(self, spec: EncoderSpec, *, max_length: int = 8192) -> None:
-        root = ensure_files(spec)
-        self._session = _session(root / spec.model.path)
+    def __init__(
+        self, spec: EncoderSpec, *, max_length: int = 8192, root: Path | None = None
+    ) -> None:
+        root = root if root is not None else ensure_files(spec)
         self._tokenizer = _tokenizer(root, spec, max_length)
+        padding = self._tokenizer.padding
+        self._padding = {
+            key: padding[key]
+            for key in ("direction", "pad_id", "pad_type_id", "pad_token")
+        }
+        self._tokenizer.no_padding()
         from tokenizers import Tokenizer
 
         self._count_tokenizer = Tokenizer.from_str(self._tokenizer.to_str())
         self._count_tokenizer.no_truncation()
-        self._count_tokenizer.no_padding()
         self._dimension: int | None = None
+        self._model_path = root / spec.model.path
+        self._session, self.placement = _place(
+            self._model_path, f"{spec.repo}@{spec.revision}", self._probe, _same_vectors
+        )
+
+    placement: Placement = accelerators.CPU_PLACEMENT
+
+    def _probe(self, session: Any) -> np.ndarray:
+        texts = list(_PROBE_TEXTS)
+        rows = _probe_run(session, self._tokenizer.encode_batch(texts), self._padding)
+        cls = rows[:, 0, :]
+        return np.asarray(cls / np.linalg.norm(cls, axis=1, keepdims=True))
+
+    def _fall_back(self, err: Exception) -> None:
+        with _SWAP_LOCK:
+            if not self.placement.on_gpu:
+                return
+            logger.warning(
+                "the search encoder failed on %s (%s); continuing on the CPU",
+                self.placement.device,
+                err,
+            )
+            accelerators.gpu_failed()
+            self._session = _session(self._model_path)
+            self.placement = accelerators.CPU_PLACEMENT
 
     def token_count(self, text: str) -> int:
         return len(self._count_tokenizer.encode(text).ids)
@@ -172,24 +412,68 @@ class OnnxEmbedder:
             self._dimension = int(self.encode(["dimension probe"]).shape[1])
         return self._dimension
 
+    def _run_batch(self, encodings: list[Any]) -> np.ndarray:
+        import onnxruntime as ort
+
+        feeds = _feeds(self._session, encodings)
+        options = ort.RunOptions()
+
+        def terminate() -> None:
+            options.terminate = True
+
+        timer = Timer(_EMBED_BATCH_TIMEOUT_SECONDS, terminate)
+        timer.daemon = True
+        timer.start()
+        try:
+            return np.asarray(self._session.run(None, feeds, options)[0])
+        except Exception as err:
+            if options.terminate:
+                raise TimeoutError(
+                    "Creating search embeddings timed out. Retry indexing this source."
+                ) from err
+            if not self.placement.on_gpu:
+                raise
+            failed = err
+        finally:
+            timer.cancel()
+        # A GPU that fails mid-run (driver reset, out of memory) hands the
+        # work to the CPU instead of failing the search or the upload.
+        self._fall_back(failed)
+        return self._run_batch(encodings)
+
     def encode(
         self,
         texts: list[str],
-        batch_size: int = 32,
+        batch_size: int = 4,
         normalize_embeddings: bool = True,
         show_progress_bar: bool = False,
     ) -> np.ndarray:
         del show_progress_bar
-        batches: list[np.ndarray] = []
-        for start in range(0, len(texts), batch_size):
-            encodings = self._tokenizer.encode_batch(texts[start : start + batch_size])
-            hidden = self._session.run(None, _feeds(self._session, encodings))[0]
-            vectors = hidden[:, 0, :].astype(np.float32)
-            if normalize_embeddings:
-                norms = np.linalg.norm(vectors, axis=1, keepdims=True)
-                vectors = vectors / np.maximum(norms, 1e-12)
-            batches.append(vectors)
-        return np.concatenate(batches) if batches else np.zeros((0, 0), np.float32)
+        if batch_size < 1:
+            raise ValueError("embedding batch size must be positive")
+        output: np.ndarray | None = None
+        # Sort a bounded group at a time so large sources do not retain every
+        # tokenized passage while inference runs. Pad only after grouping.
+        group_size = max(128, batch_size)
+        for start in range(0, len(texts), group_size):
+            encodings = self._tokenizer.encode_batch(texts[start : start + group_size])
+            order = sorted(
+                range(len(encodings)), key=lambda index: len(encodings[index])
+            )
+            for offset in range(0, len(order), batch_size):
+                indices = order[offset : offset + batch_size]
+                batch = [encodings[index] for index in indices]
+                width = len(batch[-1])
+                for encoding in batch:
+                    encoding.pad(width, **self._padding)
+                vectors = self._run_batch(batch)[:, 0, :].astype(np.float32)
+                if normalize_embeddings:
+                    norms = np.linalg.norm(vectors, axis=1, keepdims=True)
+                    vectors /= np.maximum(norms, np.float32(1e-12))
+                if output is None:
+                    output = np.empty((len(texts), vectors.shape[1]), dtype=np.float32)
+                output[start + np.asarray(indices)] = vectors
+        return output if output is not None else np.zeros((0, 0), np.float32)
 
 
 class OnnxCrossEncoder:
@@ -197,19 +481,60 @@ class OnnxCrossEncoder:
 
     def __init__(self, spec: EncoderSpec, *, max_length: int = 512) -> None:
         root = ensure_files(spec)
-        self._session = _session(root / spec.model.path)
         self._tokenizer = _tokenizer(root, spec, max_length)
+        self._padding = {
+            key: self._tokenizer.padding[key]
+            for key in ("direction", "pad_id", "pad_type_id", "pad_token")
+        }
+        self._tokenizer.no_padding()
+        self._model_path = root / spec.model.path
+        self._session, self.placement = _place(
+            self._model_path, f"{spec.repo}@{spec.revision}", self._probe, _same_scores
+        )
 
-    def predict(
-        self, pairs: list[tuple[str, str]], batch_size: int = 16
-    ) -> list[float]:
-        scores: list[float] = []
-        for start in range(0, len(pairs), batch_size):
-            encodings = self._tokenizer.encode_batch(pairs[start : start + batch_size])
-            logits = self._session.run(None, _feeds(self._session, encodings))[0]
-            scores.extend(
-                float(row[0]) for row in np.asarray(logits).reshape(len(encodings), -1)
-            )
+    placement: Placement = accelerators.CPU_PLACEMENT
+
+    def _probe(self, session: Any) -> np.ndarray:
+        pairs = [(_PROBE_TEXTS[0], text) for text in _PROBE_TEXTS]
+        return _probe_run(session, self._tokenizer.encode_batch(pairs), self._padding)
+
+    def _run(self, batch: list[Any]) -> Any:
+        try:
+            return self._session.run(None, _feeds(self._session, batch))[0]
+        except Exception as err:
+            with _SWAP_LOCK:
+                if not self.placement.on_gpu:
+                    raise
+                logger.warning(
+                    "the reranker failed on %s (%s); continuing on the CPU",
+                    self.placement.device,
+                    err,
+                )
+                accelerators.gpu_failed()
+                self._session = _session(self._model_path)
+                self.placement = accelerators.CPU_PLACEMENT
+            return self._session.run(None, _feeds(self._session, batch))[0]
+
+    def predict(self, pairs: list[tuple[str, str]], batch_size: int = 4) -> list[float]:
+        # Small batches: candidates run from under 100 to 512 tokens, and a
+        # larger batch pads its short pairs to its longest one. 4 scored a
+        # 29-passage pool 20% faster than 16, with identical scores.
+        scores = [0.0] * len(pairs)
+        group_size = max(128, batch_size)
+        for start in range(0, len(pairs), group_size):
+            encodings = self._tokenizer.encode_batch(pairs[start : start + group_size])
+            order = sorted(range(len(encodings)), key=lambda i: len(encodings[i]))
+            for offset in range(0, len(order), batch_size):
+                indices = order[offset : offset + batch_size]
+                batch = [encodings[index] for index in indices]
+                width = len(batch[-1])
+                for encoding in batch:
+                    encoding.pad(width, **self._padding)
+                logits = self._run(batch)
+                for index, row in zip(
+                    indices, np.asarray(logits).reshape(len(batch), -1), strict=True
+                ):
+                    scores[start + index] = float(row[0])
         return scores
 
 

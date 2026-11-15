@@ -3,26 +3,49 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any
 from uuid import UUID, uuid4, uuid5
 
 import numpy as np
 from src.backend.common import provider
 from src.backend.common.db import Connection
-from src.backend.common.embeddings_config import load_embedding_policy
+from src.backend.common.embeddings_config import EmbeddingPolicy, load_embedding_policy
+from src.backend.common.encoders import EMBEDDING_SPECS
 from src.backend.common.queries import get
 from src.backend.ingest.extract import ExtractedSource, ExtractionReport
 from src.backend.rag.config import PassagePolicy
 from src.backend.rag.segment import ContainerSpan, Segmentation, segment, windows
 
 # Bump when extracted text or page coverage changes, so an older index can
-# be marked stale. structured-v3 normalizes extraction artifacts.
-EXTRACTION_VERSION = "structured-v3"
+# be marked stale.
+EXTRACTION_VERSION = "structured-v4"
+MAX_REUSED_BOUNDARY_VECTORS = 512
+MAX_CACHED_TOKEN_COUNT_CHARS = 4096
 
 
 def digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _embedding_fingerprint(policy: EmbeddingPolicy) -> str | None:
+    spec = EMBEDDING_SPECS.get(policy.model)
+    if spec is None:
+        return None
+    return digest(
+        json.dumps(
+            [
+                "cls-l2-f32-v1",
+                policy.model,
+                policy.dimension,
+                policy.document_prefix,
+                spec.revision,
+                spec.model.sha256,
+            ]
+        )
+    )
 
 
 @dataclass(frozen=True)
@@ -40,6 +63,7 @@ class PreparedIndex:
     links: tuple[dict[str, Any], ...]
     search_windows: tuple[dict[str, Any], ...]
     embeddings: tuple[dict[str, Any], ...]
+    embedding_fingerprint: str | None
     report: ExtractionReport | None = None
 
 
@@ -63,11 +87,36 @@ def prepare(
     text = extracted.text
     text_hash = digest(text)
     revision = str(uuid4())
-    count = provider.embedding_token_count
+    cached_count = lru_cache(maxsize=512)(provider.embedding_token_count)
+
+    def count(value: str) -> int:
+        if len(value) > MAX_CACHED_TOKEN_COUNT_CHARS:
+            return provider.embedding_token_count(value)
+        return cached_count(value)
+
+    boundary_vectors: dict[str, np.ndarray] = {}
+
+    def encode_boundaries(texts: list[str]) -> np.ndarray:
+        unique = list(dict.fromkeys(texts))
+        values = np.asarray(provider.embed_chunks(unique), dtype=np.float32)
+        vectors = dict(zip(unique, values, strict=True))
+        # Short blocks often appear unchanged in the search windows. Keep
+        # a bounded cache across the two passes, scoped to this source.
+        # Segmentation asks for a boundary or two at a time, so the bound
+        # is on the cache's total size, not on one call.
+        if (
+            len(boundary_vectors) + len(vectors) <= MAX_REUSED_BOUNDARY_VECTORS
+            and values.ndim == 2
+            and np.isfinite(values).all()
+            and (np.linalg.norm(values, axis=1) > 0).all()
+        ):
+            boundary_vectors.update(vectors)
+        return np.asarray([vectors[text] for text in texts])
+
     segmentation = segment(
         text,
         policy,
-        encode=provider.embed_chunks,
+        encode=encode_boundaries,
         token_count=count,
         structure=structure,
         page_breaks=tuple(
@@ -193,22 +242,68 @@ def prepare(
                 }
             )
     embedding_policy = load_embedding_policy()
-    vectors = np.asarray(provider.embed_chunks(window_texts), dtype=np.float32)
-    expected = (len(window_texts), embedding_policy.dimension)
-    if vectors.shape != expected or not np.isfinite(vectors).all():
-        raise ValueError("invalid search-window embeddings")
-    norms = np.linalg.norm(vectors, axis=1)
-    if (norms <= 0).any():
-        raise ValueError("empty search-window embeddings")
-    vectors /= norms[:, None]
+    fingerprint = _embedding_fingerprint(embedding_policy)
+    unique_windows = {
+        row["text_hash"]: value
+        for row, value in zip(search_rows, window_texts, strict=True)
+    }
+    encoded: dict[str, bytes] = {}
+    if fingerprint is not None and fingerprint == fence["embedding_fingerprint"]:
+        for row in conn.execute(
+            get("passages", "previous_window_vectors"),
+            {
+                "source_id": source_id,
+                "revision": fence["revision"],
+                "model": embedding_policy.model,
+                "dimension": embedding_policy.dimension,
+            },
+        ):
+            key = row["text_hash"]
+            blob = row["embedding"]
+            if (
+                key not in unique_windows
+                or key in encoded
+                or len(blob) != embedding_policy.dimension * 4
+            ):
+                continue
+            vector = np.frombuffer(blob, dtype="<f4")
+            if np.isfinite(vector).all() and np.isclose(np.linalg.norm(vector), 1.0):
+                encoded[key] = blob
+    pending = {
+        key: value for key, value in unique_windows.items() if key not in encoded
+    }
+    missing = [value for value in pending.values() if value not in boundary_vectors]
+    if missing:
+        boundary_vectors.update(
+            zip(missing, provider.embed_chunks(missing), strict=True)
+        )
+    if pending:
+        vectors = np.asarray(
+            [boundary_vectors[value] for value in pending.values()], dtype=np.float32
+        )
+        expected = (len(pending), embedding_policy.dimension)
+        if vectors.shape != expected or not np.isfinite(vectors).all():
+            raise ValueError("invalid search-window embeddings")
+        norms = np.linalg.norm(vectors, axis=1)
+        if not np.isfinite(norms).all() or (norms <= 0).any():
+            raise ValueError("empty search-window embeddings")
+        vectors /= norms[:, None]
+        encoded.update(
+            zip(
+                pending,
+                (v.tobytes() for v in vectors.astype("<f4", copy=False)),
+                strict=True,
+            )
+        )
     grouped: dict[UUID, list[np.ndarray]] = {}
-    for row, vector in zip(search_rows, vectors, strict=True):
+    for row in search_rows:
+        blob = encoded[row["text_hash"]]
         row.update(
             model=embedding_policy.model,
             dimension=embedding_policy.dimension,
-            embedding=vector.astype("<f4").tobytes(),
+            embedding=blob,
         )
-        grouped.setdefault(row["chunk_id"], []).append(vector)
+        grouped.setdefault(row["chunk_id"], []).append(np.frombuffer(blob, dtype="<f4"))
     embeddings = []
     for chunk_id, values in grouped.items():
         representative = np.mean(values, axis=0)
@@ -239,6 +334,7 @@ def prepare(
         tuple(links),
         tuple(search_rows),
         tuple(embeddings),
+        fingerprint,
         report=extracted.report,
     )
 
@@ -282,5 +378,6 @@ def publish(conn: Connection, prepared: PreparedIndex) -> None:
             "pages_empty": None if report is None else report.pages_empty,
             "pages_low_quality": None if report is None else report.pages_low_quality,
             "pages_ocr": None if report is None else report.pages_ocr,
+            "embedding_fingerprint": prepared.embedding_fingerprint,
         },
     )

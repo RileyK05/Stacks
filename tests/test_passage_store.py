@@ -54,6 +54,25 @@ def test_proof_is_one_passage_with_bounded_windows() -> None:
     assert "".join(text[p.start : p.end] for p in result.passages) == text
 
 
+def test_chunking_only_counts_nearby_text_on_a_very_long_line() -> None:
+    text = "x" * (128 * 800)
+    policy = load_policy().model_copy(update={"target_tokens": 128})
+
+    def count(value: str) -> int:
+        assert len(value) <= 256
+        return len(value)
+
+    result = segment(text, policy, token_count=count)
+    assert "".join(text[p.start : p.end] for p in result.passages) == text
+    assert all(p.end - p.start <= 128 for p in result.passages)
+    spans = windows(text, 128, 16, token_count=count)
+    assert spans[0] == (0, 128) and spans[-1][1] == len(text)
+    assert all(
+        previous[1] - current[0] == 16
+        for previous, current in zip(spans, spans[1:], strict=False)
+    )
+
+
 def test_semantic_change_splits_short_unrelated_paragraphs() -> None:
     text = "Limits describe nearby behavior.\n\nA grape boycott is collective activism."
 
@@ -74,6 +93,105 @@ def test_boundary_failure_preserves_all_source_text() -> None:
     result = segment(text, load_policy(), encode=broken, token_count=len)
     assert not result.semantic_used and result.warning
     assert "".join(text[p.start : p.end] for p in result.passages) == text
+
+
+def _paragraph(topic: str) -> str:
+    return f"{topic} shapes how the population responds over many seasons. " * 2
+
+
+def test_a_boundary_too_large_to_merge_is_never_encoded() -> None:
+    text = f"{_paragraph('Predation') * 2}\n\n{_paragraph('Succession') * 2}"
+    policy = load_policy().model_copy(update={"target_tokens": 400})
+
+    def encode(values):
+        pytest.fail("two paragraphs over the token target cannot merge")
+
+    result = segment(text, policy, encode=encode, token_count=len)
+    assert [p.boundary for p in result.passages] == ["structure", "structure"]
+    assert not result.semantic_used
+
+
+def test_only_boundaries_the_merge_can_use_are_encoded() -> None:
+    first, second, third = (
+        _paragraph(topic) for topic in ("Predation", "Competition", "Mutualism")
+    )
+    text = f"{first}\n\n{second}\n\n{third}"
+    policy = load_policy().model_copy(update={"target_tokens": 300})
+    asked: list[str] = []
+
+    def encode(values):
+        asked.extend(values)
+        return [[1.0, 0.0] for _ in values]
+
+    result = segment(text, policy, encode=encode, token_count=len)
+    # The first two merge; the grown passage cannot take the third, so the
+    # third paragraph's vector is never needed.
+    assert len(result.passages) == 2 and result.semantic_used
+    assert not any("Mutualism" in value for value in asked)
+
+
+def test_an_encoder_failure_decides_every_boundary_by_structure() -> None:
+    text = "\n\n".join(
+        _paragraph(topic)
+        for topic in ("Predation", "Competition", "Mutualism", "Succession")
+    )
+    policy = load_policy().model_copy(update={"target_tokens": 300})
+    calls = 0
+
+    def flaky(values):
+        nonlocal calls
+        calls += 1
+        if calls > 1:
+            raise RuntimeError("encoder unavailable")
+        return [[1.0, 0.0], [0.0, 1.0]][: len(values)]
+
+    result = segment(text, policy, encode=flaky, token_count=len)
+    plain = segment(text, policy, token_count=len)
+    assert result.warning and not result.semantic_used
+    assert result.passages == plain.passages
+
+
+def test_a_long_document_sends_each_block_to_the_encoder_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 600 paragraphs too large to join in pairs: more than the 512-vector
+    # window cache, which an up-front boundary pass used to overflow and
+    # then encode every block a second time as its window.
+    paragraphs = [
+        f"Plot {i}: " + "grazing pressure limits regrowth in the meadow. " * 6
+        for i in range(600)
+    ]
+    sent: list[str] = []
+    embed = provider.embed_chunks
+
+    def counted(texts):
+        sent.extend(texts)
+        return embed(texts)
+
+    monkeypatch.setattr(provider, "embed_chunks", counted)
+    _, _, prepared = _publish("\n\n".join(paragraphs))
+    assert len(prepared.passages) == 600
+    assert len(sent) == len(set(sent)) == 600
+
+
+def test_page_breaks_do_not_request_semantic_vectors() -> None:
+    first = "The first page is a complete paragraph.\n\n"
+    second = "The next page is also a complete paragraph."
+
+    def encode(values):
+        pytest.fail("a fixed page break does not need semantic comparison")
+
+    result = segment(
+        first + second,
+        load_policy(),
+        encode=encode,
+        token_count=len,
+        page_breaks=(len(first),),
+    )
+    assert [(p.start, p.end, p.boundary) for p in result.passages] == [
+        (0, len(first), "structure"),
+        (len(first), len(first + second), "structure"),
+    ]
 
 
 def test_five_chapters_have_real_parent_nodes_and_no_prerequisite_edges() -> None:
@@ -143,6 +261,51 @@ def test_whitespace_only_passages_are_not_stored_or_embedded(monkeypatch) -> Non
     assert prepared.passages
     assert all(row["text"].strip() for row in prepared.passages)
     assert embedded and all(value.strip() for value in embedded)
+
+
+def test_indexing_reuses_identical_boundary_and_search_embeddings(monkeypatch) -> None:
+    embedded = []
+
+    def capture(texts):
+        embedded.extend(texts)
+        dimension = load_embedding_policy().dimension
+        return [
+            [1.0, 0.0] + [0.0] * (dimension - 2)
+            if "Limits" in text
+            else [0.0, 1.0] + [0.0] * (dimension - 2)
+            for text in texts
+        ]
+
+    monkeypatch.setattr(provider, "embed_chunks", capture)
+    _, _, prepared = _publish(
+        "Limits describe nearby behavior.\n\nA grape boycott is collective activism."
+    )
+    assert len(prepared.passages) == len(prepared.search_windows) == 2
+    assert len(embedded) == len(set(embedded)) == 2
+
+
+def test_reindex_reuses_window_bytes_only_under_matching_fingerprint(
+    monkeypatch,
+) -> None:
+    text = "Derivatives measure change."
+    _, source, first = _publish(text)
+    requested = []
+    embed = provider.embed_chunks
+
+    def capture(texts):
+        requested.extend(texts)
+        return embed(texts)
+
+    monkeypatch.setattr(provider, "embed_chunks", capture)
+    with connection() as conn:
+        second = store.prepare(conn, source, _extracted(text), load_policy())
+        assert second.search_windows == first.search_windows
+        assert not requested
+
+        conn.execute("UPDATE source_indexes SET embedding_fingerprint = NULL")
+        conn.commit()
+        store.prepare(conn, source, _extracted(text), load_policy())
+        assert requested == [text]
 
 
 def test_failed_publication_rolls_back_every_index_row() -> None:

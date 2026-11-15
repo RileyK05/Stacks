@@ -39,7 +39,6 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field
-from pypdf.errors import PyPdfError
 from src.backend.common import (
     courses_repo,
     provider,
@@ -548,7 +547,13 @@ def publish_package(request: WorkPackage) -> WorkSession:
     data = _decode(request.package_b64, what="package_b64")
     try:
         document = read_work_file(request.filename, data)
-    except (ValueError, OSError, PyPdfError) as err:
+    except Exception as err:
+        # pypdf is imported here, not at startup: it is 9 MB and 0.3 s the
+        # backend otherwise pays on every launch for an Office PDF upload.
+        from pypdf.errors import PyPdfError
+
+        if not isinstance(err, ValueError | OSError | PyPdfError):
+            raise
         raise HTTPException(
             422,
             "The Office document could not be read. Connect a text version instead.",

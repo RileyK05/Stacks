@@ -34,7 +34,11 @@ import httpx
 from src.backend.common import settings_repo
 from src.backend.common.config import get_settings
 from src.backend.runtime import hardware, model_store, user_models
-from src.backend.runtime.config import CatalogModel, load_runtime_config
+from src.backend.runtime.config import (
+    CatalogModel,
+    LlamaCppConfig,
+    load_runtime_config,
+)
 from src.backend.runtime.downloads import DownloadError, download_verified
 
 logger = logging.getLogger(__name__)
@@ -302,7 +306,7 @@ class LlamaServer:
             ) from err
         executable = ensure_binary(asset_key)
         gpu = not asset_key.endswith("-cpu")
-        threads = max(1, (os.cpu_count() or 2) - 1)
+        threads, threads_batch = thread_counts(config)
         command = [
             str(executable),
             "--model",
@@ -320,11 +324,22 @@ class LlamaServer:
             str(config.reasoning_budget),
             "--threads",
             str(threads),
+            "--threads-batch",
+            str(threads_batch),
             "--n-gpu-layers",
             "999" if gpu else "0",
+            # A sleeping server frees the weights and KV cache (1.2 GB for a
+            # 1B model) but keeps its process, port and /health, so the
+            # supervisor sees no crash; the next request wakes it in a
+            # second or two.
+            "--sleep-idle-seconds",
+            str(config.sleep_idle_seconds),
+            "--cache-ram",
+            str(config.cache_ram_mib),
         ]
         log_path = runtime_dir() / "llama-server.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
+        _rotate_log(log_path)
         log = log_path.open("ab")
         creationflags = (
             int(getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -432,6 +447,31 @@ class LlamaServer:
                 self.start(model.id)
             except RuntimeUnavailableError:
                 logger.exception("llama-server restart failed")
+
+
+LOG_ROTATE_BYTES = 4 * 1024 * 1024
+
+
+def thread_counts(config: LlamaCppConfig) -> tuple[int, int]:
+    """(generation threads, prompt threads). Auto: half the logical cores
+    for generation, which is memory-bound and slowed by waiting on
+    efficiency cores, and all but one for the compute-bound prompt."""
+    cores = os.cpu_count() or 2
+    threads = config.threads or max(1, cores // 2)
+    batch = config.threads_batch or max(threads, cores - 1)
+    return threads, batch
+
+
+def _rotate_log(path: Path) -> None:
+    """Keep the server log to this launch plus the previous ones up to
+    LOG_ROTATE_BYTES: past that, the old log moves to `.1` (replacing it)."""
+    try:
+        if path.stat().st_size > LOG_ROTATE_BYTES:
+            path.replace(path.with_name(path.name + ".1"))
+    except FileNotFoundError:
+        pass
+    except OSError:
+        logger.warning("could not rotate %s", path, exc_info=True)
 
 
 def _pidfile() -> Path:

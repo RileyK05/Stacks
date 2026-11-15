@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import difflib
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 from fastapi import APIRouter, HTTPException, status
@@ -482,3 +482,98 @@ def get_usage() -> UsageView:
 def set_budget(payload: BudgetUpdate) -> UsageView:
     usage_repo.set_monthly_budget(payload.monthly_cloud_token_budget)
     return get_usage()
+
+
+class GpuView(BaseModel):
+    device: str
+    runtime: str
+    # verified: both encoders matched the CPU on it; failed: one did not, or
+    # it would not start (retried after a week or an update); unchecked:
+    # checked the first time an encoder loads.
+    status: Literal["verified", "unchecked", "failed"]
+    detail: str = ""
+
+
+class EncoderView(BaseModel):
+    role: Literal["search", "rerank"]
+    loaded: bool
+    device: str
+    runtime: str
+    on_gpu: bool
+
+
+class EncodersView(BaseModel):
+    mode: Literal["auto", "gpu", "cpu"]
+    gpu_preference: str
+    gpus: list[GpuView]
+    encoders: list[EncoderView]
+    # A GPU failed while running: both encoders stay on the CPU until the
+    # app restarts.
+    gpu_stopped: bool
+
+
+@router.get("/encoders", response_model=EncodersView)
+def get_encoders() -> EncodersView:
+    """Where search and reranking run (common/accelerators.py), for the
+    Settings readout. Reads state only: it never loads an encoder or runs a
+    device check."""
+    from src.backend.common import accelerators
+    from src.backend.common.embeddings_config import load_embedding_policy
+    from src.backend.common.encoders import EMBEDDING_SPECS, RERANKER_SPECS
+    from src.backend.retrieval.config import load_rerank_policy
+
+    policy = load_embedding_policy()
+    models = [
+        f"{spec.repo}@{spec.revision}"
+        for spec in (
+            EMBEDDING_SPECS.get(policy.model),
+            RERANKER_SPECS.get(load_rerank_policy().model),
+        )
+        if spec is not None
+    ]
+    gpus: list[GpuView] = []
+    if policy.encoder_device != "cpu":
+        for placement in accelerators.candidates(
+            preference=policy.gpu_preference, include_stopped=True
+        ):
+            verdicts = [accelerators.verdict(placement, model) for model in models]
+            failed = [m for m, v in zip(models, verdicts, strict=True) if v is False]
+            state: Literal["verified", "unchecked", "failed"] = (
+                "failed"
+                if failed
+                else "verified"
+                if verdicts and all(verdicts)
+                else "unchecked"
+            )
+            gpus.append(
+                GpuView(
+                    device=placement.device,
+                    runtime=accelerators.runtime_name(placement.provider),
+                    status=state,
+                    detail=accelerators.failure_detail(placement, failed[0])
+                    if failed
+                    else "",
+                )
+            )
+    encoders: list[EncoderView] = []
+    loaded = provider.loaded_placements()
+    roles: tuple[Literal["search", "rerank"], ...] = ("search", "rerank")
+    for role in roles:
+        active = loaded.get(role)
+        current = active or accelerators.CPU_PLACEMENT
+        encoders.append(
+            EncoderView(
+                role=role,
+                loaded=active is not None,
+                device=current.device,
+                runtime=accelerators.runtime_name(current.provider),
+                on_gpu=current.on_gpu,
+            )
+        )
+    return EncodersView(
+        mode=policy.encoder_device,
+        gpu_preference=policy.gpu_preference,
+        gpus=gpus,
+        encoders=encoders,
+        gpu_stopped=accelerators.gpu_failed_this_run(),
+    )

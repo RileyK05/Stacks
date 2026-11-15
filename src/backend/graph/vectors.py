@@ -38,23 +38,27 @@ def valid_vectors(
     ]
     if not rows:
         return [], np.zeros((0, 0), np.float32)
-    matrix = (
-        np.frombuffer(b"".join(row["embedding"] for row in rows), dtype="<f4")
-        .reshape(len(rows), dimension)
-        .astype(np.float32)
-    )
-    norms = np.linalg.norm(matrix, axis=1)
-    valid = np.isfinite(matrix).all(axis=1) & np.isfinite(norms) & (norms > 0)
-    kept = [row for row, keep in zip(rows, valid, strict=True) if keep]
-    return kept, matrix[valid] / norms[valid, None]
+    matrix = np.empty((len(rows), dimension), dtype=np.float32)
+    for index, row in enumerate(rows):
+        matrix[index] = np.frombuffer(row["embedding"], dtype="<f4")
+    norms = np.empty(len(rows), dtype=np.float32)
+    with np.errstate(over="ignore", invalid="ignore"):
+        for start in range(0, len(rows), 256):
+            stop = start + 256
+            norms[start:stop] = np.linalg.norm(matrix[start:stop], axis=1)
+    valid = np.isfinite(norms) & (norms > 0)
+    if not valid.all():
+        rows = [row for row, keep in zip(rows, valid, strict=True) if keep]
+        matrix = matrix[valid]
+        norms = norms[valid]
+    matrix /= norms[:, None]
+    return rows, matrix
 
 
 def load_course_vectors(
     conn: Connection, course_id: UUID, model: str
 ) -> tuple[list[UUID], np.ndarray, list[dict[str, Any]]]:
-    """(chunk ids, matrix, kept rows) for one course and model. Rows keep
-    their source/locator/text metadata so callers can render without a
-    second query."""
+    """(chunk ids, matrix, kept rows) for one course and model."""
     rows = conn.execute(
         get(_FILE, "course_chunk_vectors"),
         {"course_id": course_id, "model": model},

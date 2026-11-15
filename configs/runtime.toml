@@ -14,6 +14,21 @@ context_size = 8192
 # the bundled server disables reasoning outright.
 reasoning_budget = 0
 startup_timeout_seconds = 180
+# Free the model's memory after ten minutes without a request. The server
+# stays up, and the next question reloads the model (a second or two from
+# the OS file cache). On a 1B model this took the server from 1.2 GB to
+# 22 MB while idle. -1 keeps the model loaded.
+sleep_idle_seconds = 600
+# llama-server keeps finished prompts in RAM to reuse their prefix, up to
+# 8 GiB by default. A study session reuses one or two prompts at a time.
+cache_ram_mib = 1024
+# Threads for generating tokens and for reading the prompt; 0 = auto.
+# Generation waits on memory, so more threads than performance cores only
+# adds waiting on the slow ones: on a 4+4-core laptop, 4 threads generated
+# 40% faster than 7. Reading the prompt is compute-bound and does gain from
+# extra cores, so it keeps all but one.
+threads = 0
+threads_batch = 0
 
 # One archive per platform + accelerator. Vulkan covers Intel, AMD and
 # NVIDIA GPUs (including integrated ones); the CPU build is the fallback

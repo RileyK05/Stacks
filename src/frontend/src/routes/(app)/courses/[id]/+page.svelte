@@ -19,6 +19,8 @@
   import OfficeMenu from '$lib/components/course/OfficeMenu.svelte';
   import SourcePicker from '$lib/components/course/SourcePicker.svelte';
   import SourcesPanel from '$lib/components/course/SourcesPanel.svelte';
+  import AssessmentsPanel from '$lib/components/course/AssessmentsPanel.svelte';
+  import CanvasSync from '$lib/components/course/CanvasSync.svelte';
   import MemoryPanel from '$lib/components/course/MemoryPanel.svelte';
   import CriticPanel from '$lib/components/course/CriticPanel.svelte';
   import { listArtifacts, saveFromMessage, type ArtifactSummary } from '$lib/stores/artifact.svelte';
@@ -40,6 +42,7 @@
   type ConnectionView = components['schemas']['ConnectionView'];
 
   const courseId = page.params.id ?? '';
+  const loadBrowserPanel = () => import('$lib/components/course/BrowserPanel.svelte');
 
   let course = $state<CourseView | null>(null);
   let sources = $state<SourceView[]>([]);
@@ -71,10 +74,15 @@
   let error = $state<unknown>(null);
   let actionError = $state<unknown>(null);
 
-  type Tab = 'chat' | 'artifacts' | 'sources' | 'memory' | 'critic';
+  type Tab = 'chat' | 'browser' | 'artifacts' | 'sources' | 'assessments' | 'memory' | 'critic';
   const requestedTab = page.url.searchParams.get('tab');
   let activeTab = $state<Tab>(
-    requestedTab === 'artifacts' || requestedTab === 'sources' || requestedTab === 'memory' || requestedTab === 'critic'
+    requestedTab === 'browser' ||
+    requestedTab === 'artifacts' ||
+    requestedTab === 'sources' ||
+    requestedTab === 'assessments' ||
+    requestedTab === 'memory' ||
+    requestedTab === 'critic'
       ? requestedTab
       : 'chat'
   );
@@ -191,8 +199,20 @@
   }
 
   async function sourcesChanged() {
-    await loadSources();
-    void refreshCourse();
+    try {
+      await loadSources();
+      void refreshCourse();
+    } catch {
+      sourceStatusNotice = 'Could not refresh source status. Retrying automatically.';
+      void pollSourcesUntilSettled(true);
+    }
+  }
+
+  // A Canvas sync adds sources and assessments behind the page's back.
+  let assessmentsVersion = $state(0);
+  function canvasSynced() {
+    assessmentsVersion += 1;
+    void sourcesChanged();
   }
 
   async function artifactsChanged() {
@@ -222,12 +242,21 @@
     }
   }
 
-  async function loadSources() {
+  let sourceRequest = 0;
+  let sourceStatusNotice = $state('');
+
+  async function fetchSources() {
+    const request = ++sourceRequest;
     const res = await api.GET('/courses/{course_id}/sources', {
-      params: { path: { course_id: courseId } }
+      params: { path: { course_id: courseId } },
+      signal: AbortSignal.timeout(10_000)
     });
-    if (res.error) throw res.error;
-    sources = res.data ?? [];
+    if (!res.data) throw res.error ?? new Error('Missing source list');
+    if (request === sourceRequest && !destroyed) sources = res.data;
+  }
+
+  async function loadSources() {
+    await fetchSources();
     void pollSourcesUntilSettled();
   }
 
@@ -296,27 +325,44 @@
 
   let polling = false;
 
-  async function pollSourcesUntilSettled() {
-    // Fresh uploads sit at uploaded→scanned→indexed invisibly otherwise.
-    // Poll every 1.5s while anything is in flight; one loop at a time.
-    // A scan can run longer than 15 minutes, so this does not stop on a
-    // fixed attempt count. Leaving the page, or five failed fetches, stops it.
+  async function pollSourcesUntilSettled(needsRefresh = false) {
     if (polling) return;
     polling = true;
     let failures = 0;
+    let lastChange = Date.now();
+    const progress = () => sources.map(({ source_id, status, ingestion_stage }) =>
+      [source_id, status, ingestion_stage ?? ''].join(':')
+    ).join(',');
+    let previous = progress();
     try {
-      while (anyPending && !destroyed) {
-        await new Promise((resolve) => setTimeout(resolve, 1500));
+      while ((anyPending || needsRefresh || failures > 0) && !destroyed) {
+        const delay = Math.min(1500 * 2 ** failures, 15_000);
+        await new Promise((resolve) => setTimeout(resolve, delay));
         if (destroyed) return;
+        // Minimized or in another tab: no one is watching, and every poll
+        // reads the database the indexer is writing to.
+        if (document.hidden && !needsRefresh) continue;
         try {
-          const res = await api.GET('/courses/{course_id}/sources', {
-            params: { path: { course_id: courseId } }
-          });
+          await fetchSources();
           failures = 0;
-          if (res.data && !destroyed) sources = res.data;
+          needsRefresh = false;
+          const current = progress();
+          if (current !== previous) {
+            lastChange = Date.now();
+            previous = current;
+          }
+          const active = sources.some((source) =>
+            (source.status === 'uploaded' || source.status === 'scanned') && source.ingestion_stage
+          );
+          const slow = anyPending && Date.now() - lastChange > (active ? 300_000 : 120_000);
+          sourceStatusNotice = slow
+            ? 'Indexing has shown no recent progress. If it stays here, quit and reopen Stacks to resume your saved files.'
+            : '';
         } catch {
-          // A blip must not freeze the "Indexing" badges; give up after a few.
-          if (++failures >= 5) return;
+          failures = Math.min(failures + 1, 4);
+          if (failures >= 2) {
+            sourceStatusNotice = 'Could not refresh source status. Retrying automatically.';
+          }
         }
       }
     } finally {
@@ -478,9 +524,11 @@
 
   const tabs: { id: Tab; label: string; icon: IconName }[] = [
     { id: 'chat', label: 'Chat', icon: 'message-square' },
+    { id: 'browser', label: 'Browser', icon: 'globe' },
     { id: 'critic', label: 'Critic', icon: 'list-checks' },
     { id: 'artifacts', label: 'Artifacts', icon: 'package' },
     { id: 'sources', label: 'Sources', icon: 'file-text' },
+    { id: 'assessments', label: 'Assessments', icon: 'clock' },
     { id: 'memory', label: 'Memory', icon: 'bookmark' }
   ];
 </script>
@@ -555,6 +603,7 @@
       </div>
     </header>
 
+    <CanvasSync {courseId} onsynced={canvasSynced} />
     {#if actionError}<ErrorBanner error={actionError} />{/if}
     {#each Object.values(workspaceRecovery).filter((draft) => draft.error) as draft (draft.key)}
       <ErrorBanner error={new Error('Unfinished material could not be preserved on this computer. Copy your edits before closing Stacks.')} />
@@ -692,6 +741,14 @@
           </div>
         {/snippet}
       </ResizableSplit>
+    {:else if activeTab === 'browser'}
+      {#await loadBrowserPanel()}
+        <Skeleton class="h-48 rounded-2xl" />
+      {:then { default: BrowserPanel }}
+        <BrowserPanel {courseId} onsources={sourcesChanged} onopencompanion={openCourseCompanion} />
+      {:catch}
+        <p class="text-sm text-danger-text">Could not open the browser. Reload Stacks and try again.</p>
+      {/await}
     {:else if activeTab === 'artifacts'}
       <ArtifactsPanel
         {courseId}
@@ -705,10 +762,12 @@
       />
     {:else if activeTab === 'critic'}
       <CriticPanel {courseId} {sources} onsources={() => (activeTab = 'sources')} />
+    {:else if activeTab === 'assessments'}
+      {#key assessmentsVersion}<AssessmentsPanel {courseId} {sources} />{/key}
     {:else if activeTab === 'memory'}
       <MemoryPanel {courseId} />
     {:else}
-      <SourcesPanel {courseId} {sources} onchanged={sourcesChanged} />
+      <SourcesPanel {courseId} {sources} statusNotice={sourceStatusNotice} onchanged={sourcesChanged} />
     {/if}
   </div>
 {/if}

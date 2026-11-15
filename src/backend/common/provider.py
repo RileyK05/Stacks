@@ -30,17 +30,29 @@ carry model identity; dimension is enforced on write and read.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import json
 import logging
 import re
 import threading
-from collections.abc import Callable, Sequence
+import time
+from collections.abc import Callable, Iterator, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 from uuid import UUID
 
-from src.backend.common import generation, model_profiles, providers, usage_repo
+import httpx
+import numpy as np
+from src.backend.common import (
+    chat_stream,
+    generation,
+    model_profiles,
+    power,
+    providers,
+    usage_repo,
+)
 from src.backend.common.embeddings_config import EmbeddingPolicy, load_embedding_policy
 from src.backend.common.providers import ProviderChoice, ResolvedProvider
 
@@ -135,12 +147,17 @@ class ModelRefusalError(ProviderUnavailableError):
 # unanchored phrase search turns ordinary prose ("The 1836 request was rejected
 # by the Mexican Congress.") into a refusal that loses the answer or the OCR
 # page (R4-NEW-a). Common short variants are covered (R5-NEW-h).
+# A reason clause is part of a canned refusal only when it is about
+# moderation. "because Congress feared war" is a history answer (R6-NEW-d).
 _REFUSAL_RE = re.compile(
     r"^\W{0,4}(?:i (?:am|'m) sorry[,:]?\s+|sorry[,:]?\s+)?"
     r"(?:(?:the|this|your|a|my) )?(?:request|query|prompt|message|input)"
     r"(?: (?:was|has been|is|had been|got))?"
     r" (?:rejected|blocked|declined|flagged|refused|cannot be (?:answered|processed))"
-    r"(?:[.]?\s*(?:as|because|due to|for)\b[^.!?\n]{0,80})?"
+    r"(?:[.]?\s*(?:as|because|due to|for)\b[^.!?\n]{0,80}"
+    r"\b(?:sensitive|policy|policies|guideline|guidelines|safety|unsafe|"
+    r"high\s+risk|content|violat\w*|prohibited|inappropriate|"
+    r"moderat\w*)\b[^.!?\n]{0,40})?"
     r"[.!]?\s*$"
     r"|^\W{0,4}(?:请求被拒绝|无法处理|无法回答|拒绝回答)[。！!.\s]*$",
     re.IGNORECASE,
@@ -242,7 +259,10 @@ def _generate(
     except ProviderRateLimitedError as limited:
         # The user asked for the bigger model on purpose: quietly answering
         # with the small one instead would defeat the button.
-        local = None if pinned else _local_fallback(endpoint)
+        profile = model_profiles.profile_for(endpoint.model)
+        if pinned or (profile is not None and not profile.allow_local_fallback):
+            raise
+        local = _local_fallback(endpoint)
         if local is None:
             raise
         logger.warning(
@@ -475,6 +495,86 @@ def request_body(
     return body
 
 
+async def _request_for_chat(
+    url: str,
+    body: dict[str, Any],
+    headers: dict[str, str],
+    timeout: float,
+    stream: chat_stream.ChatStream,
+) -> httpx.Response:
+    try:
+        async with (
+            asyncio.timeout(timeout),
+            httpx.AsyncClient(
+                follow_redirects=True,
+                timeout=httpx.Timeout(timeout, connect=min(15.0, timeout)),
+            ) as client,
+            client.stream("POST", url, headers=headers, json=body) as response,
+        ):
+            if (
+                not response.is_success
+                or "text/event-stream" not in response.headers.get("content-type", "")
+            ):
+                await response.aread()
+                return response
+            parts: list[str] = []
+            reasoning = False
+            finish = None
+            usage: dict[str, Any] = {}
+            async for line in response.aiter_lines():
+                if not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if data == "[DONE]":
+                    break
+                if not data:
+                    continue
+                event = json.loads(data)
+                if not isinstance(event, dict):
+                    raise ValueError("completion stream event is not an object")
+                if isinstance(event.get("usage"), dict):
+                    usage = event["usage"]
+                if event.get("error"):
+                    return httpx.Response(response.status_code, json=event)
+                choices = event.get("choices") or []
+                if not choices:
+                    continue
+                choice = choices[0]
+                if not isinstance(choice, dict):
+                    raise ValueError("completion stream choice is not an object")
+                finish = choice.get("finish_reason") or finish
+                delta = choice.get("delta") or {}
+                reasoning |= bool(
+                    delta.get("reasoning_content") or delta.get("reasoning")
+                )
+                content = delta.get("content")
+                if isinstance(content, str):
+                    parts.append(content)
+                    if "\n" in content:
+                        stream.preview(
+                            _visible_message_text("".join(parts), strip=False)
+                        )
+            if finish is None:
+                raise ValueError("completion stream ended before a final choice")
+            return httpx.Response(
+                response.status_code,
+                json={
+                    "choices": [
+                        {
+                            "message": {
+                                "content": "".join(parts),
+                                "reasoning": reasoning,
+                            },
+                            "finish_reason": finish,
+                        }
+                    ],
+                    "usage": usage,
+                },
+            )
+    except TimeoutError as err:
+        raise httpx.ReadTimeout("chat request deadline expired") from err
+
+
 def _call_provider(
     task: str,
     endpoint: ResolvedProvider,
@@ -487,8 +587,6 @@ def _call_provider(
     counts come from the provider's usage response, never estimated.
     Fails closed: any HTTP/parse failure raises ProviderUnavailableError
     (ProviderRateLimitedError for 429)."""
-    import httpx
-
     defaults = providers.load_models_config().generation
     body = request_body(
         task, endpoint, prompt, images=images, response_schema=response_schema
@@ -498,6 +596,14 @@ def _call_provider(
     )
     who = endpoint.label or endpoint.name
     learned = _ADAPTATIONS.setdefault((endpoint.base_url, endpoint.model), set())
+    stream = chat_stream.active()
+    if stream is not None:
+        stream.check()
+        stream.reset_preview()
+        if stream.material_count and task == "tutor_answer" and response_schema is None:
+            body["stream"] = True
+            body["stream_options"] = {"include_usage": True}
+    url = endpoint.base_url.rstrip("/") + "/chat/completions"
     try:
         # Bounded: each round re-bills the request, and a 400 vocabulary is
         # small (CR-19).
@@ -509,13 +615,18 @@ def _call_provider(
                 timeout = min(timeout, remaining)
             if not endpoint.is_local:
                 usage_repo.check_cloud_budget()
-            response = httpx.post(
-                endpoint.base_url.rstrip("/") + "/chat/completions",
-                headers=headers,
-                json=body,
-                follow_redirects=True,
-                timeout=httpx.Timeout(timeout, connect=min(15.0, timeout)),
-            )
+            if stream is not None:
+                response = stream.request(
+                    _request_for_chat(url, body, headers, timeout, stream)
+                )
+            else:
+                response = httpx.post(
+                    url,
+                    headers=headers,
+                    json=body,
+                    follow_redirects=True,
+                    timeout=httpx.Timeout(timeout, connect=min(15.0, timeout)),
+                )
             if 200 <= response.status_code < 300:
                 break
             detail = provider_error_detail(response)
@@ -632,6 +743,10 @@ def _call_provider(
                 f"{who} ({endpoint.model}) returned no usable answer. "
                 "Try again or pick another model."
             )
+    except chat_stream.ChatCancelledError:
+        if (recorder := _USAGE_RECORDER.get()) is not None:
+            recorder(0, 0, False)
+        raise
     except ProviderUnavailableError:
         raise
     except httpx.ConnectError as err:
@@ -702,6 +817,10 @@ def _apply_adaptations(body: dict[str, Any], learned: set[str]) -> None:
     if "no_runtime_switches" in learned:
         body.pop("chat_template_kwargs", None)
         body.pop("reasoning_effort", None)
+    if "no_stream" in learned:
+        body.pop("stream", None)
+    if "no_stream" in learned or "no_stream_options" in learned:
+        body.pop("stream_options", None)
 
 
 def _adaptation_for(status: int, detail: str, body: dict[str, Any]) -> str | None:
@@ -710,6 +829,10 @@ def _adaptation_for(status: int, detail: str, body: dict[str, Any]) -> str | Non
     if status != 400:
         return None
     lowered = detail.lower()
+    if "stream_options" in lowered and "stream_options" in body:
+        return "no_stream_options"
+    if "stream" in body and re.search(r"\bstream(?:ing)?\b", lowered):
+        return "no_stream"
     if "max_completion_tokens" in lowered and "max_tokens" in body:
         return "max_completion_tokens"
     if "temperature" in lowered and "temperature" in body:
@@ -779,7 +902,7 @@ _THINK_BLOCK = re.compile(
 )
 
 
-def _visible_message_text(content: Any) -> str:
+def _visible_message_text(content: Any, *, strip: bool = True) -> str:
     """Read final text from OpenAI-compatible string or content-block replies.
 
     Some local chat templates put their private chain of thought inside
@@ -800,10 +923,10 @@ def _visible_message_text(content: Any) -> str:
         content = "\n".join(pieces)
     if not isinstance(content, str):
         raise TypeError("message content is not text")
-    visible = _THINK_BLOCK.sub("", content).strip()
+    visible = _THINK_BLOCK.sub("", content)
     if re.search(r"<think(?:\s[^>]*)?>", visible, re.IGNORECASE):
         return ""
-    return visible
+    return visible.strip() if strip else visible
 
 
 # ---------------------------------------------------------------------
@@ -841,6 +964,54 @@ class _EmbedBackend:
 
 _EMBEDDING_BACKEND: _EmbedBackend | None = None
 _MODEL_LOAD_LOCK = threading.RLock()
+# Encoder calls in flight, and when the last one finished. The idle
+# release (release_idle_encoders) frees the models only when neither
+# encoder is in use, so a long indexing pass is never unloaded under it.
+_ENCODERS_IN_USE = 0
+_ENCODERS_LAST_USED = 0.0
+
+
+@contextlib.contextmanager
+def _encoder_in_use() -> Iterator[None]:
+    global _ENCODERS_IN_USE, _ENCODERS_LAST_USED
+    with _MODEL_LOAD_LOCK:
+        _ENCODERS_IN_USE += 1
+    try:
+        with power.user_waiting():
+            yield
+    finally:
+        with _MODEL_LOAD_LOCK:
+            _ENCODERS_IN_USE -= 1
+            _ENCODERS_LAST_USED = time.monotonic()
+
+
+def release_idle_encoders(idle_seconds: float) -> bool:
+    """Free the embedding model and the reranker once neither has been used
+    for `idle_seconds`. Together they hold 0.7 GB or more (ONNX Runtime
+    keeps its peak working buffers in an arena until the session is
+    dropped), and the next search or upload loads them again in a few
+    seconds. Returns whether anything was freed."""
+    global _EMBEDDING_BACKEND, _RERANKER, _RERANKER_NAME
+    with _MODEL_LOAD_LOCK:
+        loaded = _EMBEDDING_BACKEND is not None or _RERANKER is not None
+        idle = time.monotonic() - _ENCODERS_LAST_USED
+        if not loaded or _ENCODERS_IN_USE or idle < idle_seconds:
+            return False
+        _EMBEDDING_BACKEND = None
+        _RERANKER, _RERANKER_NAME = None, None
+    logger.info("released the search encoders after %.0f idle seconds", idle)
+    return True
+
+
+async def release_encoders_forever(stop: asyncio.Event) -> None:
+    """App-lifetime task: check once a minute whether the encoders have
+    sat idle long enough to free. In-memory only, so a tick costs nothing."""
+    idle_seconds = load_embedding_policy().release_after_idle_seconds
+    while not stop.is_set():
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=60)
+        except TimeoutError:
+            release_idle_encoders(idle_seconds)
 
 
 def _load_embedding_backend() -> _EmbedBackend:
@@ -848,15 +1019,17 @@ def _load_embedding_backend() -> _EmbedBackend:
         return _load_embedding_backend_locked()
 
 
-def _load_embedding_backend_locked() -> _EmbedBackend:
+def _load_embedding_backend_locked(*, installed_only: bool = False) -> _EmbedBackend:
     """Idempotent model load, deferred so code paths that never embed never
     pay for it. The model runs on ONNX Runtime (common/encoders.py):
     identical output to the sentence-transformers model it replaced
     (scripts/check_encoders.py), without shipping torch."""
-    global _EMBEDDING_BACKEND
+    global _EMBEDDING_BACKEND, _ENCODERS_LAST_USED
     if _EMBEDDING_BACKEND is not None:
         return _EMBEDDING_BACKEND
-    from src.backend.common.encoders import EMBEDDING_SPECS, OnnxEmbedder
+    # A preload counts as use: the idle clock starts when the model arrives.
+    _ENCODERS_LAST_USED = time.monotonic()
+    from src.backend.common.encoders import EMBEDDING_SPECS, OnnxEmbedder, ensure_files
 
     policy = load_embedding_policy()
     spec = EMBEDDING_SPECS.get(policy.model)
@@ -865,7 +1038,10 @@ def _load_embedding_backend_locked() -> _EmbedBackend:
             f"no ONNX build registered for embedding model {policy.model}"
         )
     try:
-        model = OnnxEmbedder(spec)
+        if installed_only:
+            model = OnnxEmbedder(spec, root=ensure_files(spec, allow_download=False))
+        else:
+            model = OnnxEmbedder(spec)
     except Exception as err:
         raise ProviderUnavailableError(f"embedding model unavailable: {err}") from err
     test_dimension = model.get_embedding_dimension()
@@ -875,7 +1051,34 @@ def _load_embedding_backend_locked() -> _EmbedBackend:
             f"{test_dimension} for {policy.model}"
         )
     _EMBEDDING_BACKEND = _EmbedBackend(model=model, policy=policy)
+    _ENCODERS_LAST_USED = time.monotonic()
     return _EMBEDDING_BACKEND
+
+
+def prepare_search_encoder() -> None:
+    """Load an installed encoder while the student opens a searchable chat."""
+    if _EMBEDDING_BACKEND is not None or not _MODEL_LOAD_LOCK.acquire(blocking=False):
+        return
+    try:
+        _load_embedding_backend_locked(installed_only=True)
+    except (ProviderUnavailableError, EmbeddingDimensionError):
+        logger.debug("search encoder preloading was skipped", exc_info=True)
+    finally:
+        _MODEL_LOAD_LOCK.release()
+
+
+def loaded_placements() -> dict[str, Any]:
+    """{"search": placement, "rerank": placement} of the encoders loaded now;
+    None for one that is not loaded (never loaded, or freed after idle)."""
+    with _MODEL_LOAD_LOCK:
+        embedder = _EMBEDDING_BACKEND.model if _EMBEDDING_BACKEND else None
+        reranker = _RERANKER
+    from src.backend.common.accelerators import CPU_PLACEMENT
+
+    return {
+        role: (getattr(model, "placement", CPU_PLACEMENT) if model else None)
+        for role, model in (("search", embedder), ("rerank", reranker))
+    }
 
 
 def reset_embedding_backend() -> None:
@@ -888,13 +1091,14 @@ def reset_embedding_backend() -> None:
 
 def embedding_token_count(text: str) -> int:
     """Count document tokens without the encoder's truncation or padding."""
-    backend = _load_embedding_backend()
-    counter = getattr(backend.model, "token_count", None)
-    value = backend.policy.document_prefix + text
-    if counter is None:
-        # Custom backends without a tokenizer use a conservative byte budget.
-        return len(value.encode("utf-8")) + 2
-    return int(counter(value))
+    with _encoder_in_use():
+        backend = _load_embedding_backend()
+        counter = getattr(backend.model, "token_count", None)
+        value = backend.policy.document_prefix + text
+        if counter is None:
+            # Custom backends without a tokenizer use a conservative byte budget.
+            return len(value.encode("utf-8")) + 2
+        return int(counter(value))
 
 
 def embed_texts(
@@ -902,36 +1106,34 @@ def embed_texts(
     *,
     kind: str,
 ) -> list[list[float]]:
-    """Embed a batch of texts under the configured model's contract.
+    """Embed a batch of texts under the configured model's contract."""
+    return cast(list[list[float]], _embed_array(texts, kind=kind).tolist())
 
-    `kind` is "query" or "document" — it selects the prefix (asymmetric
-    models require different handling of the two sides; symmetric models
-    ship empty prefixes and this is a no-op). Dimension is verified per
-    call: a model swap that changes dimensionality fails here, loudly,
-    not as silent garbage ranks in Postgres.
-    """
+
+def _embed_array(texts: Sequence[str], *, kind: str) -> np.ndarray:
     if not texts:
-        return []
+        return np.empty((0, 0), dtype=np.float32)
     if kind not in ("query", "document"):
         raise ValueError(f"unknown embed kind: {kind}")
-    backend = _load_embedding_backend()
-    policy = backend.policy
-    prefix = policy.query_prefix if kind == "query" else policy.document_prefix
-    if prefix:
-        texts = [f"{prefix}{text}" for text in texts]
-    vectors = backend.model.encode(
-        list(texts),
-        batch_size=policy.batch_size,
-        normalize_embeddings=True,
-        show_progress_bar=False,
-    )
-    vectors_list = [list(map(float, vector)) for vector in vectors]
-    for vector in vectors_list:
-        if len(vector) != policy.dimension:
-            raise EmbeddingDimensionError(
-                f"model returned {len(vector)} dims, config says {policy.dimension}"
-            )
-    return vectors_list
+    with _encoder_in_use():
+        backend = _load_embedding_backend()
+        policy = backend.policy
+        prefix = policy.query_prefix if kind == "query" else policy.document_prefix
+        if prefix:
+            texts = [f"{prefix}{text}" for text in texts]
+        vectors = backend.model.encode(
+            list(texts),
+            batch_size=policy.batch_size,
+            normalize_embeddings=True,
+            show_progress_bar=False,
+        )
+    values = np.asarray(vectors, dtype=np.float32)
+    if values.shape != (len(texts), policy.dimension):
+        raise EmbeddingDimensionError(
+            f"model returned shape {values.shape}, expected "
+            f"({len(texts)}, {policy.dimension})"
+        )
+    return values
 
 
 _RERANKER: Any = None
@@ -945,18 +1147,22 @@ def rerank_scores(model_name: str, query: str, texts: Sequence[str]) -> list[flo
     global _RERANKER, _RERANKER_NAME
     if not texts:
         return []
-    with _MODEL_LOAD_LOCK:
-        if _RERANKER is None or model_name != _RERANKER_NAME:
-            from src.backend.common.encoders import RERANKER_SPECS, OnnxCrossEncoder
-
-            spec = RERANKER_SPECS.get(model_name)
-            if spec is None:
-                raise ProviderUnavailableError(
-                    f"no ONNX build registered for {model_name}"
+    with _encoder_in_use():
+        with _MODEL_LOAD_LOCK:
+            if _RERANKER is None or model_name != _RERANKER_NAME:
+                from src.backend.common.encoders import (
+                    RERANKER_SPECS,
+                    OnnxCrossEncoder,
                 )
-            _RERANKER, _RERANKER_NAME = OnnxCrossEncoder(spec), model_name
-        model = _RERANKER
-    scores = model.predict([(query, text) for text in texts])
+
+                spec = RERANKER_SPECS.get(model_name)
+                if spec is None:
+                    raise ProviderUnavailableError(
+                        f"no ONNX build registered for {model_name}"
+                    )
+                _RERANKER, _RERANKER_NAME = OnnxCrossEncoder(spec), model_name
+            model = _RERANKER
+        scores = model.predict([(query, text) for text in texts])
     return [float(score) for score in scores]
 
 
@@ -964,5 +1170,5 @@ def embed_query(text: str) -> list[float]:
     return embed_texts([text], kind="query")[0]
 
 
-def embed_chunks(texts: Sequence[str]) -> list[list[float]]:
-    return embed_texts(texts, kind="document")
+def embed_chunks(texts: Sequence[str]) -> np.ndarray:
+    return _embed_array(texts, kind="document")

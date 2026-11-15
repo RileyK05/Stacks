@@ -26,6 +26,13 @@
   let showCreate = $state(false);
   let importing = $state(false);
   let importInput = $state<HTMLInputElement | null>(null);
+  let ask = $state('');
+
+  function askAssistant(event: SubmitEvent) {
+    event.preventDefault();
+    const text = ask.trim();
+    if (text) void goto(`/assistant?ask=${encodeURIComponent(text.slice(0, 2000))}`);
+  }
 
   type ImportBody = NonNullable<
     paths['/courses/import']['post']['requestBody']
@@ -150,6 +157,30 @@
   </div>
 {:else}
   <div class="flex flex-col gap-10">
+    {#if courses.length > 0}
+      <form
+        onsubmit={askAssistant}
+        class="flex flex-col gap-3 rounded-2xl border border-accent-line/60 bg-accent-soft/40 p-4 sm:flex-row sm:items-center sm:p-5"
+      >
+        <span class="hidden h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-accent text-on-accent shadow-card sm:flex">
+          <Icon name="sparkles" class="h-5 w-5" />
+        </span>
+        <div class="min-w-0 flex-1">
+          <label for="home-ask" class="text-[13px] font-semibold text-fg">Ask your study assistant</label>
+          <input
+            id="home-ask"
+            bind:value={ask}
+            maxlength={2000}
+            placeholder="What's due this week? Plan my study time. Quiz me on…"
+            class="mt-1.5 w-full rounded-lg border border-line bg-surface px-3 py-2 text-[14px] text-fg placeholder:text-subtle focus:border-accent focus:outline-none"
+          />
+        </div>
+        <Button type="submit" disabled={!ask.trim()}>
+          Ask <Icon name="arrow-right" class="h-4 w-4" />
+        </Button>
+      </form>
+    {/if}
+
     {#if courses.length === 0 || showCreate}
       <section class="animate-rise rounded-2xl border border-line bg-surface p-5 shadow-card sm:p-6">
         <h2 class="text-[15px] font-semibold text-fg">Create a course</h2>

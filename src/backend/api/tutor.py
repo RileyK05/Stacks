@@ -21,7 +21,6 @@ from src.backend.retrieval.config import load_retrieval_policy
 from src.backend.retrieval.labels import label_for_window, parse_locator_span
 from src.backend.tutor import answer as tutor_answer
 from src.backend.tutor import chat
-from src.backend.tutor.compose import Intent, classify_intent
 from src.backend.tutor.workspace import WorkspaceItem
 
 router = APIRouter(prefix="/courses", tags=["tutor"])
@@ -117,18 +116,13 @@ def ask(course_id: UUID, payload: AskRequest) -> AnswerView:
     require_course(course_id)
     search = chat.retrieval_query(payload.question, None)
     overview = chat.wants_overview(payload.question, None)
-    searches = not overview and classify_intent(payload.question) is not Intent.CHAT
     try:
-        # Embed before opening the connection: the model call is the slow
-        # part and needs no database.
-        query_embedding = tutor_answer.embed_search(search) if searches else None
         with connection() as conn:
             result = tutor_answer.answer_question(
                 conn,
                 course_id,
                 payload.question,
                 load_retrieval_policy(),
-                query_embedding=query_embedding,
                 embedding_model=load_embedding_policy().model,
                 bigger=payload.bigger_model,
                 search_query=search,

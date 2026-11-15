@@ -113,16 +113,6 @@ WHERE chunks_fts MATCH :match
 ORDER BY rank DESC, chunk.chunk_index
 LIMIT :limit;
 
--- name: course_source_filenames
--- Source id + filename for a course's live sources, so address routing can
--- infer a source's week from its filename (plan-score-retrieval.md Phase 1).
-SELECT source.source_id, source.filename
-FROM sources AS source
-JOIN courses AS course ON course.course_id = source.course_id
-WHERE source.course_id = :course_id
-  AND course.deleted_at IS NULL
-  AND (source.status = 'indexed' OR EXISTS (SELECT 1 FROM source_indexes WHERE source_id = source.source_id));
-
 -- name: chunk_id_locator_labels
 -- Per-chunk labels (no DISTINCT across chunks) so the retrieval eval can
 -- score reciprocal rank at a candidate's own position (B-07).
@@ -130,3 +120,14 @@ SELECT span.chunk_id, locator.label
 FROM chunk_locators AS span
 JOIN locators AS locator ON locator.locator_id = span.locator_id
 WHERE span.chunk_id IN (SELECT value FROM json_each(:chunk_ids));
+
+-- name: course_source_types
+-- Each searchable source's type and filename, so a question that names a
+-- kind of source ("the Week 4 readings") or an author ("the Fraga reading")
+-- can be limited to it.
+SELECT source.source_id, source.source_type, source.filename
+FROM sources AS source
+JOIN courses AS course ON course.course_id = source.course_id
+WHERE source.course_id = :course_id
+  AND course.deleted_at IS NULL
+  AND (source.status = 'indexed' OR EXISTS (SELECT 1 FROM source_indexes WHERE source_id = source.source_id));

@@ -6,6 +6,7 @@ import io
 import json
 import math
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import UUID, uuid4
 
@@ -21,11 +22,13 @@ from src.backend.ingest.extract import (
     _markdown_locators,
     _normalize_layout_tables,
     _pdf_locators,
+    _pypdf_pages,
     apply_page_ocr,
     assess_pages,
     choose_page_text,
     clean_text,
     extract,
+    layout_splits_words,
     ocr_extracted_source,
     page_quality,
     rasterize_pages,
@@ -86,6 +89,64 @@ def test_justified_prose_is_not_a_table() -> None:
         "significa   ser  parte   de    una   comunidad   que   es\n"
     )
     assert _normalize_layout_tables(layout) == (layout, False)
+
+
+# A report page: a prose column beside a chart whose data rows line up like
+# a table. Layout mode placed glyphs by position, splitting the kerned
+# heading and weaving the prose into the chart's column (invented text).
+_CHART_PLAIN = (
+    "Rural Cooperative Membership Reached a Record 9 Million in 2021\n"
+    "Membership in rural cooperatives grew quickly after the drought.\n"
+    "The number of members reached an all-time high of 9 million.\n"
+    "Members by year, in millions\n2021 5.0 4.0 9.0\n2020 4.8 3.1 7.9\n"
+    "2019 4.7 2.5 7.2\nRural cooperatives grew fast.\n"
+)
+_CHART_LAYOUT = "\n".join(
+    [
+        "Ru ral Coo per ative Mem bers hip Reac hed a Re cord 9 Mil lion in 20 21",
+        "Membership in rural cooperatives grew quickly after the drought.",
+        *(
+            prose.ljust(38) + chart
+            for prose, chart in (
+                ("The number of members reached", "2021   5.0   4.0   9.0"),
+                ("an all-t ime h ig h of 9 million.", "2020   4.8   3.1   7.9"),
+                ("Ru ral coo per atives gr ew fast.", "2019   4.7   2.5   7.2"),
+            )
+        ),
+    ]
+)
+_TABLE_PLAIN = "Grade Weight\nExam 40%\nEssay 30%\nQuizzes 30%\n"
+_TABLE_LAYOUT = "Grade      Weight\nExam       40%\nEssay      30%\nQuizzes    30%\n"
+
+
+def test_layout_text_that_splits_words_is_detected() -> None:
+    assert layout_splits_words(_CHART_LAYOUT, _CHART_PLAIN)
+    assert not layout_splits_words(_TABLE_LAYOUT, _TABLE_PLAIN)
+    # One glued or split word on a page is noise, not a damaged page.
+    assert not layout_splits_words(_TABLE_LAYOUT + "Quiz zes\n", _TABLE_PLAIN)
+
+
+def _fake_reader(*pages: tuple[str, str]) -> SimpleNamespace:
+    def page(plain: str, layout: str) -> SimpleNamespace:
+        def extract_text(extraction_mode: str = "plain") -> str:
+            return layout if extraction_mode == "layout" else plain
+
+        return SimpleNamespace(extract_text=extract_text)
+
+    return SimpleNamespace(pages=[page(plain, layout) for plain, layout in pages])
+
+
+def test_a_chart_page_keeps_its_plain_text_and_a_table_page_its_layout() -> None:
+    reader = _fake_reader(
+        (_CHART_PLAIN, _CHART_LAYOUT),
+        (_TABLE_PLAIN, _TABLE_LAYOUT),
+    )
+    with patch("pypdf.PdfReader", return_value=reader):
+        (chart, chart_table), (table, table_table) = _pypdf_pages(io.BytesIO(b""))
+    assert (chart, chart_table) == (clean_text(_CHART_PLAIN), False)
+    assert "all-time high of 9 million" in chart
+    assert table_table is True
+    assert "Exam | 40%" in table
 
 
 def test_pdf_locators_drift_regression_unequal_pages() -> None:
@@ -318,11 +379,7 @@ def test_whitespace_only_markdown_preamble_has_its_own_locator() -> None:
 
 
 def test_pdf_identity_path_reads_through_the_capped_seam() -> None:
-    """PDFs always store as identity, and the identity branch of
-    _pdf_page_texts used to call path.read_bytes() directly — the one file
-    type that always took that path skipped the decompression ceiling that
-    every other read goes through. It must read via read_stored, which
-    caps identity files at their on-disk size."""
+    """Identity PDFs must honor the configured reader ceiling."""
     from pypdf import PdfWriter
     from src.backend.common.storage import DecompressionLimitExceededError
 
@@ -335,24 +392,11 @@ def test_pdf_identity_path_reads_through_the_capped_seam() -> None:
     source_id = uuid4()
     path = storage.write_stored(course_id, source_id, pdf_bytes)
     try:
-        original = storage.read_stored
-
-        def capped_read(
-            course_id: UUID,
-            source_id: UUID,
-            stored_encoding: str | None,
-            *,
-            max_decompressed_bytes: int,
-        ):
-            return original(
-                course_id,
-                source_id,
-                stored_encoding,
-                max_decompressed_bytes=len(pdf_bytes) - 1,
-            )
-
         with (
-            patch.object(storage, "read_stored", capped_read),
+            patch(
+                "src.backend.ingest.extract.load_lifecycle_policy",
+                return_value=SimpleNamespace(max_decompressed_bytes=len(pdf_bytes) - 1),
+            ),
             pytest.raises(DecompressionLimitExceededError),
         ):
             extract(

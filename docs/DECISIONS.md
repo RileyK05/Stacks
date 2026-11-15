@@ -55,7 +55,7 @@ Retrieval now merges every seam through one step and can rerank in two modes
 keeps the fused order trimmed to `generation_k`, with a minimum of one slot per
 contributing source. `score` scores the whole wide pool with the cross-encoder
 and keeps what clears an absolute floor `min_score` and a relative floor
-`max_drop` below the best, so a query the material cannot answer can return
+`max_drop` below the best, capped at `generation_k`, so a query the material cannot answer can return
 nothing instead of the least-bad passages. Explicit-address routing pins a named
 label ("Table 2.2") and filters a named week to its source regardless of mode.
 

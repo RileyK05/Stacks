@@ -16,6 +16,9 @@ MAX_MATERIAL_CHARS = 200_000
 _TITLE_MAX = 120
 _LINE_BREAK = re.compile(r"<br\s*/?>|\r\n|\r|\n", re.IGNORECASE)
 _NEWLINE = re.compile(r"\r\n|\r|\n")
+# A <br> between two pipe cells is a row boundary. A <br> inside a cell
+# ("War begins<br>Thornton Affair") is not (R5-NEW-t, R6-NEW-a).
+_ROW_BREAK = re.compile(r"\|\s*<br\s*/?>\s*(?=\|)", re.IGNORECASE)
 # splitlines() would also split U+2028/U+2029/U+0085 (and \x1c–\x1e), which
 # some models emit inside a JSON string. Those are line breaks for rendering,
 # not structure (R5-NEW-l).
@@ -23,9 +26,12 @@ _UNICODE_BREAK = re.compile(r"[\u2028\u2029\u0085\x1c-\x1e]")
 _TABLE_ROW = re.compile(r"^\s*\|.+\|\s*$")
 _TABLE_SEPARATOR = re.compile(r"^\s*\|?[\s:|-]*-[\s:|-]*\|?\s*$")
 _FENCE = re.compile(r"^\s*(?:```|~~~)")
-# A bullet glued to the sentence before it with no newline: "…[10].- **Term**"
-# (R5-NEW-k). Only split when the bullet is bold, so prose em-dashes survive.
-_GLUED_BULLET = re.compile(r"(?<=[.!?\]\)])\s*-\s+(?=\*\*)")
+# A bullet glued to the sentence before it: "…[10].- **Term**" or
+# "Intro: - item" (R5-NEW-k). A hyphen between two single words
+# ("well - known") is not a list. A later item on the same line
+# ("item one - item two") splits once the line is already a list.
+_GLUED_BULLET = re.compile(r"(?<=[.!?\]:])\s*-\s+(?=(?:\*\*|[A-Za-z]))")
+_NEXT_LIST_ITEM = re.compile(r"(\w+\s+\w+)\s+-\s+(?=(?:\*\*|[A-Za-z]))")
 # Short structural headings, not content: a vocabulary slide of bare terms
 # ("Manifest Destiny") is body, a bare "Exam Essentials" heading is not
 # (R5-NEW-f, keeping R4-NEW-i).
@@ -71,10 +77,25 @@ def _split_tables(rows: Sequence[str]) -> list[list[str]]:
     return tables
 
 
+def _unglue_bullets(text: str) -> str:
+    text = _GLUED_BULLET.sub("\n- ", text)
+    # A spaced hyphen inside ordinary prose ("well - known") is not a
+    # bullet. Split a later item only on a line that is already a list.
+    lines: list[str] = []
+    for line in text.split("\n"):
+        if re.match(r"\s*[-*]\s+\S", line):
+            previous = None
+            while previous != line:
+                previous = line
+                line = _NEXT_LIST_ITEM.sub(r"\1\n- ", line)
+        lines.append(line)
+    return "\n".join(lines)
+
+
 def _content_lines(text: str) -> list[str]:
     """Paragraph text as lines, preserving indentation inside a fenced code
     block (R5-NEW-e) and splitting glued bullets (R5-NEW-k)."""
-    glued = _GLUED_BULLET.sub("\n- ", text)
+    glued = _unglue_bullets(text)
     lines: list[str] = []
     in_fence = False
     for raw in _LINE_BREAK.split(glued):
@@ -109,6 +130,7 @@ def _reflowed(paragraphs: Sequence[str]) -> list[str]:
 
     for paragraph in paragraphs:
         text = _UNICODE_BREAK.sub("\n", str(paragraph))
+        text = _ROW_BREAK.sub("|\n", text)
         rows = [line.strip() for line in _NEWLINE.split(text) if line.strip()]
         if rows and all(_TABLE_ROW.match(row) for row in rows):
             # <br> inside a cell is one row, not a table break (R5-NEW-t).

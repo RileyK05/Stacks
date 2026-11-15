@@ -152,6 +152,7 @@ def _tier_snapshot(snapshot: Path, tier: str) -> None:
             "retrieval_traces",
             "chunk_embeddings",
             "passage_windows",
+            "ocr_checkpoints",
             "graph_edges",
         ):
             conn.execute(get(_FILE, f"delete_{operation}"))
@@ -600,6 +601,23 @@ def _validate_schema(conn: sqlite3.Connection) -> None:
     }
     if "014" in versions_present:
         required.update({"source_indexes", "passage_containers", "passage_windows"})
+    if "024" in versions_present:
+        required.add("ocr_checkpoints")
+    if "025" in versions_present:
+        required.add("source_weeks")
+    if "026" in versions_present:
+        required.add("assessments")
+    if "027" in versions_present:
+        required.update({"canvas_courses", "canvas_items"})
+    if "028" in versions_present:
+        required.update(
+            {
+                "assistant_threads",
+                "assistant_messages",
+                "assistant_notes",
+                "assistant_course_chats",
+            }
+        )
     missing = required - existing
     if missing:
         raise InvalidBackupError(

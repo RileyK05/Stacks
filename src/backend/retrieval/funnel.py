@@ -26,6 +26,7 @@ from src.backend.retrieval.config import (
 )
 
 _FILE = "retrieval"
+_EMBEDDING_SCAN_BATCH = 512
 
 KEYWORD = "keyword"
 GRAPH = "graph"
@@ -343,6 +344,21 @@ def _merge_pins(
     return tuple(ordered)
 
 
+def has_searchable_passages(
+    conn: Connection, course_id: UUID, source_ids: Collection[UUID] | None
+) -> bool:
+    return (
+        conn.execute(
+            get("passages", "searchable_course"),
+            {
+                "course_id": course_id,
+                "source_ids": json_ids(source_ids) if source_ids is not None else None,
+            },
+        ).fetchone()
+        is not None
+    )
+
+
 def embedding_seam(
     conn: Connection,
     course_id: UUID,
@@ -358,69 +374,80 @@ def embedding_seam(
     Dimension guard: a stored vector whose dimension differs from the
     query's (a model swap under the same name) is excluded, never scored —
     comparing mismatched vector spaces would rank garbage silently."""
-    if not query_embedding:
+    if not query_embedding or limit < 1:
         return {}
-    rows = conn.execute(
+    dimension = len(query_embedding)
+    query_vector = np.asarray(query_embedding, dtype=np.float32)
+    if not np.isfinite(query_vector).all():
+        return {}
+    source_filter = json_ids(source_ids) if source_ids is not None else None
+    cursor = conn.execute(
         get(_FILE, "embedding_rows"),
         {
             "course_id": course_id,
             "model": model,
-            "source_ids": json_ids(source_ids) if source_ids is not None else None,
+            "source_ids": source_filter,
         },
-    ).fetchall()
-    dimension = len(query_embedding)
-    rows = [
-        row
-        for row in rows
-        if row["dimension"] == dimension
-        and len(row["embedding"]) == dimension * np.dtype("<f4").itemsize
-    ]
-    if not rows:
-        return {}
-    matrix = np.frombuffer(
-        b"".join(row["embedding"] for row in rows), dtype="<f4"
-    ).reshape(len(rows), dimension)
-    query_vector = np.asarray(query_embedding, dtype=np.float32)
-    if not np.isfinite(query_vector).all():
-        return {}
-    valid = np.isfinite(matrix).all(axis=1)
-    rows = [row for row, keep in zip(rows, valid, strict=True) if keep]
-    matrix = matrix[valid]
-    if not rows:
-        return {}
-    scores = matrix @ query_vector
-    top = np.argsort(-scores, kind="stable")
-    selected: list[tuple[int, dict[str, Any]]] = []
-    seen = set()
-    for index in top:
-        row = rows[int(index)]
-        if row["chunk_id"] in seen:
+    )
+    selected: dict[UUID, tuple[float, int, dict[str, Any]]] = {}
+    position = 0
+    vector_bytes = dimension * np.dtype("<f4").itemsize
+    while batch := cursor.fetchmany(_EMBEDDING_SCAN_BATCH):
+        rows = [
+            row
+            for row in batch
+            if row["dimension"] == dimension and len(row["embedding"]) == vector_bytes
+        ]
+        if not rows:
             continue
-        if len(selected) >= limit:
-            break
-        seen.add(row["chunk_id"])
-        selected.append((int(index), row))
+        matrix = np.frombuffer(
+            b"".join(row["embedding"] for row in rows), dtype="<f4"
+        ).reshape(len(rows), dimension)
+        valid = np.flatnonzero(np.isfinite(matrix).all(axis=1))
+        scores = matrix[valid] @ query_vector
+        seen: set[UUID] = set()
+        for index in np.argsort(-scores, kind="stable"):
+            offset = int(valid[index])
+            row = rows[offset]
+            chunk_id = row["chunk_id"]
+            if chunk_id in seen:
+                continue
+            seen.add(chunk_id)
+            score = float(scores[index])
+            previous = selected.get(chunk_id)
+            if previous is None or score > previous[0]:
+                selected[chunk_id] = (score, position + offset, row)
+            if len(seen) == limit:
+                break
+        position += len(rows)
+        # A window outside its block's top distinct passages cannot enter
+        # the global top set. Keep scan order as the tie breaker.
+        selected = dict(
+            sorted(selected.items(), key=lambda item: (-item[1][0], item[1][1]))[:limit]
+        )
+    if not selected:
+        return {}
     originals = conn.execute(
         get("passages", "eligible_support"),
         {
             "course_id": course_id,
-            "chunk_ids": json_ids(seen),
-            "source_ids": json_ids(source_ids) if source_ids is not None else None,
+            "chunk_ids": json_ids(selected),
+            "source_ids": source_filter,
         },
     ).fetchall()
     texts = {row["chunk_id"]: row["text"] for row in originals}
     out: dict[UUID, Candidate] = {}
-    for index, row in selected:
-        if row["chunk_id"] not in texts:
+    for chunk_id, (score, _, row) in selected.items():
+        if chunk_id not in texts:
             continue
-        out[row["chunk_id"]] = Candidate(
-            chunk_id=row["chunk_id"],
+        out[chunk_id] = Candidate(
+            chunk_id=chunk_id,
             source_id=row["source_id"],
             locator_id=row["locator_id"],
             chunk_index=row["chunk_index"],
-            text=texts[row["chunk_id"]],
+            text=texts[chunk_id],
             layers=frozenset({EMBEDDING}),
-            rank=float(scores[int(index)]),
+            rank=score,
             window_start=row["window_start"],
             window_end=row["window_end"],
         )
@@ -774,27 +801,14 @@ def retrieve(
         if route_policy.enabled
         else route.Addresses((), ())
     )
-    selected_sources = source_ids
-    week_filter = "off"
-    if addresses.weeks:
-        matched = {
-            source_id
-            for source_id, week in route.source_weeks(conn, course_id).items()
-            if week in addresses.weeks
-        }
-        if source_ids is not None:
-            matched &= set(source_ids)
-        if matched:
-            selected_sources = tuple(matched)
-            week_filter = "matched"
-        else:
-            # Fail open: a week with no matching source keeps what the caller
-            # selected (never silently search nothing).
-            week_filter = "no_match"
+    # A named week, then a named kind of source ("the Week 4 readings"),
+    # narrow the caller's selection. Each fails open: a filter that matches
+    # nothing keeps what the caller selected (never silently search nothing).
+    selected_sources, applied = route.narrow(conn, course_id, addresses, source_ids)
     route_info: dict[str, object] = {
         "labels": list(addresses.labels),
         "weeks": list(addresses.weeks),
-        "week_filter": week_filter,
+        **applied,
         "sources": len(selected_sources) if selected_sources is not None else None,
     }
 
@@ -865,7 +879,10 @@ def retrieve(
                 course_id,
                 label,
                 route_policy.label_limit,
-                selected_sources,
+                # A week filter must not hide a label that lives in another
+                # week ("Table 2.2" in Week 1, asked beside the Week 3
+                # reading). Pins follow the caller's own selection (R6-NEW-k).
+                source_ids,
             ).items():
                 pins.setdefault(chunk_id, candidate)
     if score_mode:
@@ -948,12 +965,23 @@ def overview(
     *,
     embedding_model: str | None = None,
     source_ids: Collection[UUID] | None = None,
+    query: str = "",
 ) -> RetrievalResult:
     """A spread of the course: `limit` passages, shared evenly among its
     sources and spaced out through each one. For a request about the course
     as a whole ("make me a study guide", "what is this course about?"),
     whose words match no particular passage — searching by them returns
-    whatever happens to sit nearest to the phrase "study guide"."""
+    whatever happens to sit nearest to the phrase "study guide".
+
+    A week or kind address in `query` ("the Week 4 readings") limits that
+    spread to the matching sources (R6-NEW-b). Thin heading fragments do
+    not take a slot when the source has substantive passages."""
+    weeks: tuple[int, ...] = ()
+    applied: dict[str, object] = {"week_filter": "off"}
+    if query and load_route_policy().enabled:
+        addresses = route.parse_addresses(query)
+        weeks = addresses.weeks
+        source_ids, applied = route.narrow(conn, course_id, addresses, source_ids)
     rows = conn.execute(
         get("passages", "course_passages"),
         {
@@ -965,8 +993,19 @@ def overview(
     by_source: dict[UUID, list[dict[str, Any]]] = {}
     for row in sorted(rows, key=lambda r: (str(r["source_id"]), r["chunk_index"])):
         by_source.setdefault(row["source_id"], []).append(row)
+    minimum = load_passage_policy().min_alnum_chars
+    for source_id, chunks in list(by_source.items()):
+        substantive = [chunk for chunk in chunks if not is_thin(chunk["text"], minimum)]
+        if substantive:
+            by_source[source_id] = substantive
+    route_info: dict[str, object] = {
+        "labels": [],
+        "weeks": list(weeks),
+        **applied,
+        "sources": len(by_source),
+    }
     if not by_source or limit < 1:
-        return RetrievalResult(candidates=())
+        return RetrievalResult(candidates=(), route=route_info)
     per_source = max(1, limit // len(by_source))
     picked: list[dict[str, Any]] = []
     for chunks in list(by_source.values())[:limit]:
@@ -991,4 +1030,8 @@ def overview(
         )
         for row in picked[:limit]
     )
-    return RetrievalResult(candidates=final, layer_contribution={OVERVIEW: len(final)})
+    return RetrievalResult(
+        candidates=final,
+        layer_contribution={OVERVIEW: len(final)},
+        route=route_info,
+    )

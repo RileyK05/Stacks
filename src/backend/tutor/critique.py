@@ -267,18 +267,40 @@ def _related(word: str, other: str) -> bool:
     return len(shorter) >= 5 and shorter[:5] == longer[:5]
 
 
+_LABEL_STOP = frozenset(
+    {"a", "an", "the", "to", "of", "and", "or", "for", "in", "on", "by"}
+)
+
+
 def _names_fallacy(feedback: str, fallacy: str) -> bool:
     """The feedback must engage the assigned fallacy. The label is not asked
     for verbatim, so its words may appear in any inflection ("post-hoc",
     "generalize hastily"); a feedback that shares nothing with the label is
-    commenting on something else (R4-NEW-n)."""
+    commenting on something else (R4-NEW-n). Stop-words in the label do not
+    count: "to" would make every sentence name appeal to authority (R6-NEW-g)."""
     label = FALLACY_LABELS[fallacy].replace("-", " ")
     folded = feedback.casefold().replace("-", " ")
     if label.replace(" ", "") in folded.replace(" ", ""):
         return True
-    return any(
-        _related(word, other) for word in label.split() for other in folded.split()
-    )
+    words = [
+        word for word in label.split() if len(word) >= 3 and word not in _LABEL_STOP
+    ]
+    return any(_related(word, other) for word in words for other in folded.split())
+
+
+_INTERNAL_LABEL = re.compile(r"^\s*[a-z]+(?:_[a-z]+)+:\s*")
+
+
+def _without_label(feedback: str) -> str:
+    """A leading snake_case label ("unsupported_claim: …") is internal
+    vocabulary, not student-facing prose (R5-NEW-n). The text it exposed
+    must still read as a sentence (R6-NEW-h)."""
+    rest = _INTERNAL_LABEL.sub("", feedback, count=1)
+    # Feedback that carried no label is left exactly as written ("[1] shows",
+    # "iPad"); only the word a removed label exposed is capitalized.
+    if rest == feedback or not rest.strip():
+        return feedback
+    return rest[0].upper() + rest[1:]
 
 
 def validate_findings(
@@ -343,9 +365,7 @@ def validate_findings(
                 "A course-based comment needs a citation from the supplied passages."
             )
             continue
-        # A leading snake_case label ("unsupported_claim: …") is internal
-        # vocabulary, not student-facing prose (R5-NEW-n).
-        feedback = re.sub(r"^\s*[a-z]+(?:_[a-z]+)+:\s*", "", finding.feedback)
+        feedback = _without_label(finding.feedback)
         checked.append(
             finding.model_copy(update={"grounding": grounding, "feedback": feedback})
         )

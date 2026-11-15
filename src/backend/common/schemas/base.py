@@ -82,6 +82,9 @@ class IngestionStage(StrEnum):
 KNOWN_GENERATION_TASKS = frozenset(
     {
         "tutor_answer",
+        "browser_agent",
+        # The study assistant's steps (src/backend/assistant/loop.py).
+        "assistant",
         "artifact_generation",
         "ocr",
         "conversation_summary",

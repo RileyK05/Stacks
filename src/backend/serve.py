@@ -21,9 +21,18 @@ swap (src/backend/activation.py).
 
 from __future__ import annotations
 
+import os
+
+# Before anything imports numpy: OpenBLAS reserves a ~32 MB buffer for
+# each thread it may use, about 230 MB on an 8-core laptop with nothing
+# loaded. Its only work here is one-row vector scoring and the bounded
+# graph-edge blocks, which one thread does in milliseconds; the encoders
+# run on ONNX Runtime's own thread pool.
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+
 import argparse
 import logging
-import os
+import logging.handlers
 import socket
 import sys
 import threading
@@ -41,8 +50,15 @@ PORT_ANNOUNCEMENT = "STACKS_PORT="
 def _configure_logging() -> None:
     data_dir = Path(get_settings().data_dir)
     data_dir.mkdir(parents=True, exist_ok=True)
+    # Rotated so a long-lived install keeps at most ~6 MB of log.
+    handler = logging.handlers.RotatingFileHandler(
+        data_dir / "backend.log",
+        maxBytes=2 * 1024 * 1024,
+        backupCount=2,
+        encoding="utf-8",
+    )
     logging.basicConfig(
-        filename=data_dir / "backend.log",
+        handlers=[handler],
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )

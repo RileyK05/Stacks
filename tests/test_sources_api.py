@@ -205,6 +205,16 @@ def test_pdf_viewer_renders_a_scoped_page(client: TestClient, monkeypatch) -> No
         return original(*args, **kwargs)
 
     monkeypatch.setattr(pdfium, "PdfDocument", opened_under_the_lock)
+    from src.backend.api import sources as sources_api
+
+    encode = sources_api.png_bytes
+    encoded_while: list[bool] = []
+
+    def encoded_after_the_lock(image):
+        encoded_while.append(PDFIUM_LOCK.locked())
+        return encode(image)
+
+    monkeypatch.setattr(sources_api, "png_bytes", encoded_after_the_lock)
     writer = PdfWriter()
     writer.add_blank_page(width=300, height=400)
     buffer = io.BytesIO()
@@ -218,6 +228,7 @@ def test_pdf_viewer_renders_a_scoped_page(client: TestClient, monkeypatch) -> No
     assert page.status_code == 200, page.text if page.status_code != 200 else ""
     assert page.content.startswith(b"\x89PNG")
     assert page.headers["x-page-count"] == "1"
+    assert encoded_while == [False]
     assert (
         client.get(f"/courses/{course_id}/sources/{source_id}/pages/2").status_code
         == 404

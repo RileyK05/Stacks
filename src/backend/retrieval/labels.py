@@ -89,14 +89,14 @@ def attach_passage_context(
 ) -> tuple[Candidate, ...]:
     """Add filename, source type, container title, and page spans.
 
-    Called before a passage is windowed. `dataclasses.replace` keeps the
-    spans, so the label can be computed for the window the model reads.
+    The original passage bounds and locator spans label the window the
+    model actually reads.
     """
     if not candidates:
         return candidates
     chunk_ids = [candidate.chunk_id for candidate in candidates]
     rows = conn.execute(
-        get("retrieval_traces", "chunks_with_locators_by_ids"),
+        get("retrieval_traces", "passage_prompt_metadata"),
         {"chunk_ids": json_ids(chunk_ids)},
     ).fetchall()
     by_id = {row["chunk_id"]: row for row in rows}

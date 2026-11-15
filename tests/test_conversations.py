@@ -282,6 +282,52 @@ def test_older_turns_are_folded_into_a_rolling_summary(
     assert "Summary of the earlier conversation" in prompt
 
 
+def test_later_summaries_batch_exchanges_and_keep_pending_context(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    course_id = _course(client)
+    calls = configure_test_provider(monkeypatch, ANSWER)
+    chat_id = _chat(client, course_id)
+    for number in range(1, 7):
+        reply = _send(
+            client, course_id, chat_id, f"What is linearity? Example {number}."
+        )
+        assert reply.status_code == 200
+        summaries = [call for call in calls if call["task"] == "conversation_summary"]
+        assert len(summaries) == int(number >= 3) + int(number >= 6)
+    last_answer = [call for call in calls if call["task"] == "tutor_answer"][-1]
+    assert "Student: What is linearity? Example 2." in str(last_answer["prompt"])
+    assert "Example 2." in str(summaries[-1]["prompt"])
+    assert "Example 4." in str(summaries[-1]["prompt"])
+
+
+def test_chat_stream_reports_phases_and_persists_the_validated_turn(
+    client, monkeypatch
+):
+    import json
+
+    course_id = _course(client)
+    configure_test_provider(monkeypatch, ANSWER)
+    chat_id = _chat(client, course_id)
+    response = client.post(
+        f"/courses/{course_id}/conversations/{chat_id}/messages/stream",
+        json={"question": "What is linearity?"},
+    )
+    assert response.status_code == 200
+    events = [json.loads(line) for line in response.text.splitlines() if line]
+    assert [e["phase"] for e in events if e["event"] == "phase"] == [
+        "preparing",
+        "searching",
+        "generating",
+        "checking",
+    ]
+    assert events[-1]["turn"]["reply"]["text"] == ANSWER
+    saved = client.get(f"/courses/{course_id}/conversations/{chat_id}").json()
+    assert (
+        saved["messages"][-1]["message_id"] == events[-1]["turn"]["reply"]["message_id"]
+    )
+
+
 def test_scope_change_marks_context_and_answers_only_from_new_material(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -496,5 +542,37 @@ def test_citations_come_back_in_the_order_the_model_numbered_them(
     ).json()
     assert [c["chunk_id"] for c in cited] == answer["chunk_ids"]
     prompt = str(calls[-1]["prompt"])
-    numbered = [prompt.index(f"chunk {c['chunk_id']}") for c in cited]
-    assert numbered == sorted(numbered), "[1] is the first chunk in the prompt"
+    numbered = [
+        prompt.index(f"\n[{c['marker']}]") < prompt.index("\n" + c["text"])
+        for c in cited
+    ]
+    assert all(numbered)
+    assert prompt.index("Course material:") < prompt.index("Question:")
+    assert all(c["chunk_id"] not in prompt for c in cited)
+
+
+def test_an_off_topic_question_is_refused_and_a_follow_up_is_not(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The relevance gate scores what was searched: a short follow-up
+    carries its subject from the earlier question (R6-NEW-l)."""
+
+    def on_topic(model_name, query, texts):
+        return [5.0 if "linearity" in query.lower() else -10.0 for _ in texts]
+
+    monkeypatch.setattr(provider, "rerank_scores", on_topic)
+    course_id = _course(client)
+    configure_test_provider(monkeypatch, ANSWER)
+
+    off_topic = _chat(client, course_id)
+    reply = _send(
+        client, course_id, off_topic, "What does scaling mean for photosynthesis?"
+    ).json()["reply"]
+    assert reply["no_match"] is True
+    assert "relevant enough" in reply["text"]
+
+    chat_id = _chat(client, course_id)
+    first = _send(client, course_id, chat_id, "What is linearity?").json()["reply"]
+    assert first["no_match"] is False
+    follow_up = _send(client, course_id, chat_id, "Why does scaling matter?")
+    assert follow_up.json()["reply"]["no_match"] is False

@@ -7,7 +7,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from uuid import UUID
 
-from src.backend.common import generation, provider
+from src.backend.common import generation, provider, providers, syllabus_sync
 from src.backend.common.db import Connection
 from src.backend.common.prompt_registry import load_prompt
 from src.backend.common.queries import get
@@ -15,6 +15,7 @@ from src.backend.common.schemas.base import IngestionStage, IngestionStatus
 from src.backend.common.usage_repo import BudgetExceededError
 from src.backend.ingest import extract, runs, structure
 from src.backend.ingest.config import load_ingestion_config
+from src.backend.ingest.ocr_checkpoint import OcrCheckpoint
 from src.backend.ingest.ocr_pages import split_ocr_pages
 from src.backend.ingest.pipeline import (
     IngestionPipelineError,
@@ -48,22 +49,28 @@ class SourceRow:
         course_id: UUID,
         mime_type: str,
         stored_encoding: str | None,
+        file_hash: str | None = None,
     ) -> None:
         self.source_id = source_id
         self.course_id = course_id
         self.mime_type = mime_type
         self.stored_encoding = stored_encoding
+        self.file_hash = file_hash
 
 
 def fetch_source_row(conn: Connection, source_id: UUID) -> SourceRow:
     row = conn.execute(get(_FILE, "source_row"), {"source_id": source_id}).fetchone()
     if row is None:
         raise UnknownSourceError(source_id)
+    mime_type = row["mime_type"]
+    if mime_type == "text/plain":
+        mime_type = extract.resolve_mime_type(row["filename"], mime_type)
     return SourceRow(
         source_id=row["source_id"],
         course_id=row["course_id"],
-        mime_type=row["mime_type"],
+        mime_type=mime_type,
         stored_encoding=row["stored_encoding"],
+        file_hash=row["file_hash"],
     )
 
 
@@ -90,6 +97,7 @@ class IngestionHandlers:
         self.ocr_max_pages = ocr_max_pages
         self.ocr_scale = ocr_scale
         self.ocr_batch_pages = ocr_batch_pages
+        self._ocr_request_pages = ocr_batch_pages
         self.ocr_max_image_pixels = ocr_max_image_pixels
         self.ocr_max_request_image_bytes = ocr_max_request_image_bytes
         self.ocr_max_attempts = ocr_max_attempts
@@ -99,6 +107,8 @@ class IngestionHandlers:
         self.extracted: extract.ExtractedSource | None = None
         self.prepared: store.PreparedIndex | None = None
         self.needs_ocr = False
+        self._ocr_checkpoint: OcrCheckpoint | None = None
+        self._ocr_complete = False
 
     def handlers(self) -> dict[IngestionStage, StageHandler]:
         return {
@@ -144,15 +154,15 @@ class IngestionHandlers:
         if page_count == 0:
             raise ValueError("this PDF has no readable pages")
         page_indexes = list(range(min(page_count, self.ocr_max_pages)))
-        recognized: dict[int, str] = {}
         failures: list[str] = []
-        for batch_start in range(0, len(page_indexes), self.ocr_batch_pages):
-            batch = page_indexes[batch_start : batch_start + self.ocr_batch_pages]
-            rendered = self._render_batch(batch, failures)
-            self._recognize_batch(rendered, recognized, failures)
+        recognized = self._read_ocr_pages(page_indexes, failures)
         texts = [recognized.get(index, "") for index in range(page_count)]
         if not any(page.strip() for page in texts):
-            detail = "; ".join(failures) if failures else "model returned no text"
+            detail = (
+                "; ".join(self._merged_failures(failures))
+                if failures
+                else "model returned no text"
+            )
             raise provider.EmptyModelError(f"ocr: no usable text recognized ({detail})")
         self.extracted = extract.ocr_extracted_source(texts)
         assert self.extracted.report is not None
@@ -161,6 +171,7 @@ class IngestionHandlers:
             report=replace(self.extracted.report, pages_total=page_count),
         )
         unresolved = [index for index, text in enumerate(texts) if not text.strip()]
+        self._ocr_complete = not unresolved
         self._warn_if_incomplete(
             unresolved, failures, cap_exceeded=page_count > self.ocr_max_pages
         )
@@ -173,12 +184,8 @@ class IngestionHandlers:
         indexes = list(requested_indexes[: self.ocr_max_pages])
         if not indexes:
             return
-        recognized: dict[int, str] = {}
         failures: list[str] = []
-        for batch_start in range(0, len(indexes), self.ocr_batch_pages):
-            batch = indexes[batch_start : batch_start + self.ocr_batch_pages]
-            rendered = self._render_batch(batch, failures)
-            self._recognize_batch(rendered, recognized, failures)
+        recognized = self._read_ocr_pages(indexes, failures)
         rendered_indexes = list(recognized)
         if rendered_indexes:
             self.extracted = extract.apply_page_ocr(
@@ -188,11 +195,38 @@ class IngestionHandlers:
             )
         self.needs_ocr = False
         assert self.extracted.report is not None
+        self._ocr_complete = not self.extracted.report.ocr_pages
         self._warn_if_incomplete(
             list(self.extracted.report.ocr_pages),
             failures,
             cap_exceeded=len(requested_indexes) > self.ocr_max_pages,
         )
+
+    def _read_ocr_pages(
+        self, indexes: list[int], failures: list[str]
+    ) -> dict[int, str]:
+        self._ocr_checkpoint = None
+        recognized: dict[int, str] = {}
+        if self.source.file_hash:
+            task = MODEL_TASKS[IngestionStage.OCR]
+            endpoint = providers.resolve(providers.task_class(task))
+            if endpoint is not None:
+                self._ocr_checkpoint = OcrCheckpoint.create(
+                    self.source.source_id,
+                    self.source.file_hash,
+                    load_prompt("ocr"),
+                    endpoint,
+                    self.ocr_scale,
+                    self.ocr_max_image_pixels,
+                )
+                recognized = self._ocr_checkpoint.load(self.conn, indexes)
+        remaining = [index for index in indexes if index not in recognized]
+        for start in range(0, len(remaining), self.ocr_batch_pages):
+            batch = remaining[start : start + self.ocr_batch_pages]
+            self._recognize_batch(
+                self._render_batch(batch, failures), recognized, failures
+            )
+        return recognized
 
     def _render_batch(
         self, indexes: list[int], failures: list[str]
@@ -249,16 +283,37 @@ class IngestionHandlers:
     ) -> None:
         if not rendered:
             return
+        request_pages = self._ocr_request_pages
+        if len(rendered) > request_pages:
+            for start in range(0, len(rendered), request_pages):
+                # The truncated request can have consumed its recovery budget.
+                with generation.operation(fresh=True):
+                    self._recognize_bounded_batch(
+                        rendered[start : start + request_pages], recognized, failures
+                    )
+            return
         indexes = [page.page_index for page in rendered]
+        task = MODEL_TASKS[IngestionStage.OCR]
         for attempt in range(1, self.ocr_max_attempts + 1):
             try:
-                result = provider.generate(
-                    MODEL_TASKS[IngestionStage.OCR],
-                    load_prompt("ocr"),
-                    course_id=self.source.course_id,
-                    images=[page.image for page in rendered],
-                )
+                with generation.operation() as operation:
+                    result = provider.generate(
+                        task,
+                        load_prompt("ocr"),
+                        course_id=self.source.course_id,
+                        images=[page.image for page in rendered],
+                    )
             except (provider.ProviderUnavailableError, BudgetExceededError) as err:
+                if (
+                    isinstance(err, provider.ModelOutputTruncatedError)
+                    and len(rendered) > 1
+                ):
+                    # More output headroom was already tried by generate when
+                    # available. Reprompt with fewer pages and keep that size
+                    # for the rest of this source.
+                    self._ocr_request_pages = len(rendered) // 2
+                    self._recognize_bounded_batch(rendered, recognized, failures)
+                    return
                 # A moderation refusal is a coin flip, and the same batch often
                 # succeeds on resend (R4-NEW-l): a dropped page is permanent.
                 retryable = is_transient_error(err) or isinstance(
@@ -317,7 +372,15 @@ class IngestionHandlers:
                 "page breaks"
             )
             return
-        recognized.update(zip(indexes, page_texts, strict=True))
+        pages = dict(zip(indexes, page_texts, strict=True))
+        recognized.update(pages)
+        checkpoint = self._ocr_checkpoint
+        if (
+            checkpoint is not None
+            and operation.endpoints.get(providers.task_class(task).value)
+            == checkpoint.endpoint
+        ):
+            checkpoint.save(self.conn, pages)
 
     @generation.operation(fresh=True)
     def _recognize_single_page(
@@ -358,7 +421,7 @@ class IngestionHandlers:
             )
         if cap_exceeded:
             details.append(f"only the first {self.ocr_max_pages} pages were read")
-        details.extend(failures)
+        details.extend(self._merged_failures(failures))
         message = "; ".join(
             detail[:-1] if detail.endswith(".") else detail for detail in details
         )
@@ -383,25 +446,56 @@ class IngestionHandlers:
                 )
         return indexes
 
+    _PAGE_FAILURE = re.compile(r"^pages?\s+(\d+(?:,\s*\d+)*)\s+(\D.*)$", re.DOTALL)
+
+    @classmethod
+    def _merged_failures(cls, failures: list[str]) -> list[str]:
+        """One sentence per distinct cause. Batches fail one at a time, so a
+        missing provider read "pages 1-4 could not be read: no model provider
+        configured; pages 5-8 could not be read: no model provider configured;
+        ..." once per batch. Sentences that differ only in their page list
+        are joined; the first cause keeps its place."""
+        pages_by_cause: dict[str, list[int]] = {}
+        merged: list[str | tuple[str]] = []
+        for failure in failures:
+            match = cls._PAGE_FAILURE.match(failure)
+            if match is None:
+                merged.append(failure)
+                continue
+            cause = match.group(2)
+            if cause not in pages_by_cause:
+                pages_by_cause[cause] = []
+                merged.append((cause,))
+            pages_by_cause[cause].extend(
+                int(number) - 1 for number in re.findall(r"\d+", match.group(1))
+            )
+        sentences: list[str] = []
+        for item in merged:
+            if isinstance(item, str):
+                sentences.append(item)
+                continue
+            indexes = sorted(set(pages_by_cause[item[0]]))
+            noun = "page" if len(indexes) == 1 else "pages"
+            sentences.append(f"{noun} {cls._page_labels(indexes)} {item[0]}")
+        return sentences
+
     @staticmethod
     def _page_labels(indexes: list[int]) -> str:
-        labels = [str(index + 1) for index in indexes[:20]]
-        if len(indexes) > 20:
-            labels.append(f"... (+{len(indexes) - 20} more)")
-        return ", ".join(labels)
+        # Every page number stays in the sentence. A truncated "(+N more)"
+        # tail is not a page list, so the de-dup parser missed it and the
+        # same pages were named twice (R6-NEW-f).
+        return ", ".join(str(index + 1) for index in indexes)
 
     def prepare_passages(self) -> None:
         assert self.extracted is not None
         parents = structure.office_containers(self.extracted)
         if self.source.mime_type == "application/pdf":
-            parents = structure.pdf_containers(
-                self.extracted,
-                extract.read_pdf_bytes(
-                    self.source.course_id,
-                    self.source.source_id,
-                    self.source.stored_encoding,
-                ),
-            )
+            with extract.open_pdf(
+                self.source.course_id,
+                self.source.source_id,
+                self.source.stored_encoding,
+            ) as stream:
+                parents = structure.pdf_containers(self.extracted, stream)
         self.prepared = store.prepare(
             self.conn,
             self.source.source_id,
@@ -413,9 +507,20 @@ class IngestionHandlers:
     def publish_index(self) -> None:
         assert self.prepared is not None
         store.publish(self.conn, self.prepared)
+        self.conn.execute(
+            get(_FILE, "correct_mime_type"),
+            {"source_id": self.source.source_id, "mime_type": self.source.mime_type},
+        )
+        if self._ocr_complete:
+            self.conn.execute(
+                get("ocr_checkpoints", "clear_source"),
+                {"source_id": self.source.source_id},
+            )
 
 
-def run_ingestion(conn: Connection, source_id: UUID) -> UUID:
+def run_ingestion(
+    conn: Connection, source_id: UUID, *, refresh_graph: bool = True
+) -> UUID:
     """Execute the full pipeline for one source. Creates run + stage rows,
     executes stages with retries, marks run/source terminal, clears the
     queue row. Returns run_id."""
@@ -469,7 +574,6 @@ def run_ingestion(conn: Connection, source_id: UUID) -> UUID:
         )
         runs.clear_pending_source(conn, source_id)
         conn.commit()
-        _refresh_graph(source.source_id)
     except IngestionPipelineError as err:
         message = _failure_message(err)
         _commit_failure_audit(
@@ -481,17 +585,23 @@ def run_ingestion(conn: Connection, source_id: UUID) -> UUID:
             conn, run.run_id, source_id, source.course_id, str(err)[:500]
         )
         raise
+    if refresh_graph:
+        refresh_course_graph(source.course_id)
+        syllabus_sync.refresh_safely(source.course_id)
     return run.run_id
 
 
-def _refresh_graph(source_id: UUID) -> None:
+def refresh_course_graph(course_id: UUID) -> None:
     """Best-effort similarity refresh over published passage vectors."""
     try:
-        from src.backend.graph import build_source_edges
+        from src.backend.common.db import connection
+        from src.backend.graph import build_course_edges
 
-        build_source_edges(source_id)
+        with connection() as conn:
+            build_course_edges(conn, course_id)
+            conn.commit()
     except Exception:  # noqa: BLE001 - derived enrichment, never fatal
-        logger.exception("course graph refresh failed for source %s", source_id)
+        logger.exception("course graph refresh failed for course %s", course_id)
 
 
 def _failure_message(err: IngestionPipelineError) -> str:

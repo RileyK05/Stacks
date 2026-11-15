@@ -3,10 +3,12 @@ uploaded like any file, indexed with citable locators, and readable in the
 source viewer as the text ingestion saw."""
 
 import io
+import zipfile
 from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
+from src.backend.common import storage
 from src.backend.common.db import connection
 from src.backend.ingest import worker
 from src.backend.ingest.office import OfficeFileError, docx_text, pptx_pages, xlsx_pages
@@ -86,6 +88,30 @@ def test_xlsx_sheets_become_pages_of_rows() -> None:
     assert pages["sheet Grades"] == "Grades\nStudent | Score\nAda | 97\nGrace | 88.5"
 
 
+def test_xlsx_keeps_formulas_and_distinguishes_missing_cached_results() -> None:
+    from openpyxl import Workbook
+
+    book = Workbook()
+    sheet = book.active
+    sheet.append(["Inputs", "With result", "No result"])
+    sheet.append([2, "=A2*2", "=A2*3"])
+    sheet.append([3, "=A3*2", None])
+    original = io.BytesIO()
+    book.save(original)
+    edited = io.BytesIO()
+    with zipfile.ZipFile(original) as src, zipfile.ZipFile(edited, "w") as dst:
+        for name in src.namelist():
+            data = src.read(name)
+            if name == "xl/worksheets/sheet1.xml":
+                data = data.replace(b"<f>A2*2</f><v></v>", b"<f>A2*2</f><v>4</v>")
+                data = data.replace(b"<f>A3*2</f><v></v>", b"<f>A3*2</f><v>6</v>")
+            dst.writestr(name, data)
+    assert xlsx_pages(edited)[0][1].endswith(
+        "2 | 4 (formula =A2*2) | [formula =A2*3, no cached value]\n"
+        "3 | 6 (formula =A3*2)"
+    )
+
+
 def test_a_non_office_zip_is_a_readable_error() -> None:
     with pytest.raises(OfficeFileError):
         docx_text(b"definitely not a zip")
@@ -112,7 +138,7 @@ def test_office_files_upload_index_and_open_in_the_viewer(
 ) -> None:
     course_id = client.post("/courses", json={"name": "Office"}).json()["course_id"]
     # The OS often reports an Office file as a generic type; the extension wins.
-    uploaded = _upload(client, course_id, name, body(), "application/octet-stream")
+    uploaded = _upload(client, course_id, name, body(), "text/plain")
     assert uploaded.status_code == 201, uploaded.text
     assert uploaded.json()["mime_type"] == mime
     source_id = uploaded.json()["source_id"]
@@ -137,6 +163,38 @@ def test_office_files_upload_index_and_open_in_the_viewer(
     assert viewer.status_code == 200
     assert viewer.headers["content-type"].startswith("text/plain")
     assert chunk["text"][:40] in viewer.text, "a cited passage is findable in the view"
+
+
+def test_reindex_repairs_old_generic_mime_without_changing_the_original(
+    client: TestClient,
+):
+    course_id = client.post("/courses", json={"name": "Legacy Office"}).json()[
+        "course_id"
+    ]
+    original = _docx()
+    uploaded = _upload(client, course_id, "notes.docx", original, DOCX).json()
+    source_id = uploaded["source_id"]
+    assert worker.process_batch(limit=5) == (1, 1)
+    with connection() as conn:
+        conn.execute(
+            "UPDATE sources SET mime_type='text/plain' WHERE source_id=?", (source_id,)
+        )
+        conn.commit()
+
+    base = f"/courses/{course_id}/sources"
+    assert client.post(f"{base}/{source_id}/reindex").status_code == 200
+    assert worker.process_batch(limit=5) == (1, 1)
+    assert client.get(base).json()[0]["mime_type"] == DOCX
+    assert "Mitochondria make ATP." in client.get(f"{base}/{source_id}/content").text
+    assert (
+        storage.read_stored(
+            UUID(course_id),
+            UUID(source_id),
+            uploaded["stored_encoding"],
+            max_decompressed_bytes=len(original),
+        )
+        == original
+    )
 
 
 def test_a_corrupt_office_file_fails_with_a_reason(client: TestClient) -> None:

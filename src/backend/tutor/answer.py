@@ -22,7 +22,13 @@ from collections.abc import Collection, Sequence
 from typing import Any
 from uuid import UUID, uuid4
 
-from src.backend.common import answer_cache, courses_repo, provider, providers
+from src.backend.common import (
+    answer_cache,
+    chat_stream,
+    courses_repo,
+    provider,
+    providers,
+)
 from src.backend.common.db import Connection, json_ids
 from src.backend.common.learning_config import load_learning_policy
 from src.backend.common.prompt_registry import (
@@ -43,6 +49,7 @@ from src.backend.tutor.compose import (
     classify_intent,
     compose_answer,
     compose_chat,
+    requested_quiz_count,
 )
 from src.backend.tutor.compose import build_prompt as build_prompt
 from src.backend.tutor.workspace import (
@@ -147,6 +154,7 @@ def answer_question(
     `overview`, the material is a spread of the course instead of the
     passages nearest to the question (funnel.overview)."""
     calls: list[provider.GenerationResult] = []
+    intent = classify_intent(question)
     focus, behavior, method = learning.adaptation(
         conn,
         course_id,
@@ -158,7 +166,7 @@ def answer_question(
         teaching += "\nPresentation preference: " + behavior
     if focus:
         conversation = "\n\n".join(part for part in (conversation, focus) if part)
-    if classify_intent(question) is Intent.QUIZ:
+    if intent is Intent.QUIZ:
         from src.backend.student_model.practice_support import feedback_context
 
         content_opinions = feedback_context(
@@ -171,6 +179,7 @@ def answer_question(
     def generate(
         task: str, prompt: str, *, response_schema: dict[str, Any] | None = None
     ) -> str:
+        chat_stream.checkpoint("generating")
         generation = provider.generate(
             task,
             prompt,
@@ -179,10 +188,11 @@ def answer_question(
             bigger=bigger,
             choice=choice,
         )
+        chat_stream.checkpoint("checking")
         calls.append(generation)
         return generation.text
 
-    if classify_intent(question) is Intent.CHAT:
+    if intent is Intent.CHAT:
         course = courses_repo.get_course(course_id)
         text = compose_chat(
             question,
@@ -232,9 +242,18 @@ def answer_question(
                 layer_contribution={},
                 model=hit.model,
                 cached=True,
+                material_chunk_ids=hit.material_chunk_ids,
             )
     generation_k = load_rerank_policy().generation_k
     result = None
+    search = search_query or question
+    chat_stream.checkpoint("searching")
+    if not overview and embedding_model is not None and query_embedding is None:
+        if not funnel.has_searchable_passages(conn, course_id, source_ids):
+            raise NothingRelevantFoundError(
+                "nothing in the course materials matches this question"
+            )
+        query_embedding = embed_search(search)
     if overview:
         result = funnel.overview(
             conn,
@@ -242,6 +261,7 @@ def answer_question(
             generation_k,
             embedding_model=embedding_model,
             source_ids=source_ids,
+            query=question,
         )
         # Nothing embedded to spread over: search by the words as usual.
         overview = bool(result.candidates)
@@ -249,7 +269,7 @@ def answer_question(
         result = funnel.retrieve(
             conn,
             course_id,
-            search_query or question,
+            search,
             policy,
             query_embedding=query_embedding,
             embedding_model=embedding_model,
@@ -262,16 +282,30 @@ def answer_question(
         )
     from src.backend.retrieval.labels import attach_passage_context
 
-    result = dataclasses.replace(
-        result, candidates=attach_passage_context(conn, result.candidates)
-    )
-
     rerank_meta: dict[str, object] = {}
 
     def _select(
-        question_text: str, candidates: tuple[funnel.Candidate, ...]
+        _question_text: str, candidates: tuple[funnel.Candidate, ...]
     ) -> tuple[funnel.Candidate, ...]:
-        return rerank.select_for_generation(question_text, candidates, meta=rerank_meta)
+        chat_stream.checkpoint()
+        if overview:
+            # A spread is already selected and ordered across the course.
+            chosen = rerank.material_budget(
+                rerank.bound_passages(candidates[:generation_k])
+            )
+        else:
+            # Score against what was searched, not the raw question: a
+            # follow-up ("what about the second one?") carries its subject
+            # only in the search text, and a task request ("make flashcards
+            # about...") is searched by its subject alone.
+            chosen = rerank.select_for_generation(
+                search,
+                candidates,
+                meta=rerank_meta,
+                require_relevance=True,
+                addressed=rerank.addressed_by_route(result.route),
+            )
+        return attach_passage_context(conn, chosen)
 
     try:
         composed = compose_answer(
@@ -281,17 +315,7 @@ def answer_question(
             on_schema_rejected=lambda err: isinstance(
                 err, provider.ProviderRequestRejectedError
             ),
-            # A spread of the course is already chosen and ordered: re-ranking
-            # it against "make me a study guide" would only shuffle it.
-            select=(
-                (
-                    lambda _question, candidates: rerank.material_budget(
-                        rerank.bound_passages(candidates[:generation_k])
-                    )
-                )
-                if overview
-                else _select
-            ),
+            select=_select,
             answer_mode=answer_mode,
             conversation=conversation,
             teaching=teaching,
@@ -342,15 +366,19 @@ def answer_question(
     evidence = learning.evidence_for(conn, answer.chunk_ids)
     current_sources = {str(row["source_id"]) for row in evidence}
     teaching_traces = {str(identity) for identity in teaching_trace_ids}
-    previous_teaching = next(
-        (
-            event
-            for event in inspection.rows(conn, "teaching_events", course_id=course_id)
-            if str(event["trace_ref"]) in teaching_traces
-            and current_sources.intersection(event["source_ids"])
-        ),
-        None,
-    )
+    previous_teaching = None
+    if teaching_traces and current_sources:
+        previous_teaching = next(
+            (
+                event
+                for event in inspection.rows(
+                    conn, "teaching_events", course_id=course_id
+                )
+                if str(event["trace_ref"]) in teaching_traces
+                and current_sources.intersection(event["source_ids"])
+            ),
+            None,
+        )
     previous_method = previous_teaching["method"] if previous_teaching else None
     items = []
     for item in answer.workspace_items:
@@ -373,6 +401,18 @@ def answer_question(
                 answer.body = (
                     "I couldn't create fresh, supported questions for this request. "
                     "Try another topic or a broader source selection."
+                )
+                continue
+            requested = requested_quiz_count(question)
+            if requested is not None and len(selected) != requested:
+                answer.withheld = (
+                    *answer.withheld,
+                    "The requested quiz count could not be met.",
+                )
+                answer.body = (
+                    f"I found {len(selected)} fresh, supported questions out of the "
+                    f"{requested} requested. Try a smaller quiz or a broader "
+                    "source selection."
                 )
                 continue
             item = item.model_copy(

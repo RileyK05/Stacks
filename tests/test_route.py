@@ -86,12 +86,12 @@ def test_source_weeks_infers_from_filenames() -> None:
     with connection() as conn:
         weeks = route.source_weeks(conn, course.course_id)
     assert weeks == {
-        week1: 1,
-        week10: 10,
-        wk03: 3,
-        weeks4: 4,
-        none: None,
-        weekend: None,
+        week1: (1,),
+        week10: (10,),
+        wk03: (3,),
+        weeks4: (4,),
+        none: (),
+        weekend: (),
     }
 
 
@@ -215,3 +215,234 @@ def test_a_pinned_candidate_survives_the_reranker(
     policy = load_rerank_policy().model_copy(update={"generation_k": 1})
     chosen = select_for_generation("reproduce table 2.2", (pin, *others), policy)
     assert chosen[0].chunk_id == pin.chunk_id
+
+
+# --- source kinds ("the Week 4 readings") ------------------------------------
+
+READINGS = frozenset({"textbook", "notes"})
+
+
+@pytest.mark.parametrize(
+    ("question", "expected"),
+    [
+        ("Summarize the Week 4 readings", READINGS),
+        ("Explain the article on the census", READINGS),
+        ("According to the Ortiz reading, not the lecture, how many?", READINGS),
+        ("What did the lecture slides say about Week 3?", frozenset({"slides"})),
+        ("Reading the slides, what is the main claim?", frozenset({"slides"})),
+        # Both kinds named: nothing to choose between.
+        ("Compare the reading with the lecture", None),
+        # "reading" as a verb is not a kind of source.
+        ("I am reading about the treaty", None),
+        ("What is the turnout gap?", None),
+    ],
+)
+def test_a_named_kind_of_source_becomes_source_types(
+    question: str, expected: frozenset[str] | None
+) -> None:
+    assert route.source_types_named(question) == expected
+
+
+def test_a_negated_kind_alone_excludes_it() -> None:
+    types = route.source_types_named("Quiz me on everything except the slides")
+    assert types is not None
+    assert "slides" not in types and {"textbook", "notes", "syllabus"} <= types
+
+
+def test_a_kind_alone_is_not_a_self_contained_address() -> None:
+    assert route.parse_addresses("what about the readings?", POLICY).empty()
+
+
+def _kind_course() -> tuple[object, UUID, UUID, UUID]:
+    course = make_course("Kind Course")
+    slides = insert_source(course.course_id, filename="Week4_Sep14.pdf")
+    reading = insert_source(course.course_id, filename="Week4 Ortiz reading.pdf")
+    other = insert_source(course.course_id, filename="Week3 Quintero reading.pdf")
+    with connection() as conn:
+        conn.execute(
+            "UPDATE sources SET source_type = 'slides' WHERE source_id = ?", (slides,)
+        )
+        conn.commit()
+    for source, text in (
+        (slides, "week four lecture outline: movements, organizing and the readings"),
+        (reading, "week four reading: movements grew from local organizing"),
+        (other, "week three reading: movements and the war that came before"),
+    ):
+        insert_chunk(source, text, label="page 1")
+    return course, slides, reading, other
+
+
+def test_a_named_kind_narrows_within_the_named_week() -> None:
+    course, _slides, reading, _other = _kind_course()
+    with connection() as conn:
+        result = funnel.retrieve(
+            conn,
+            course.course_id,
+            "Summarize the Week 4 readings on movements",
+            load_retrieval_policy(),
+        )
+    assert result.route["week_filter"] == "matched"
+    assert result.route["kind_filter"] == "matched"
+    assert {candidate.source_id for candidate in result.candidates} == {reading}
+
+
+def test_a_kind_with_no_source_of_that_type_fails_open() -> None:
+    course, slides, reading, _other = _kind_course()
+    with connection() as conn:
+        conn.execute(
+            "UPDATE sources SET source_type = 'slides' WHERE source_id = ?", (reading,)
+        )
+        conn.commit()
+        result = funnel.retrieve(
+            conn,
+            course.course_id,
+            "Summarize the Week 4 readings on movements",
+            load_retrieval_policy(),
+        )
+    assert result.route["kind_filter"] == "no_match"
+    assert {candidate.source_id for candidate in result.candidates} == {
+        slides,
+        reading,
+    }
+
+
+def test_a_quiz_on_a_weeks_readings_is_a_spread_of_those_readings() -> None:
+    from src.backend.tutor.chat import wants_overview
+
+    question = "Make a 10-question quiz on the Week 4 readings"
+    assert wants_overview(question, None)
+    course, _slides, reading, _other = _kind_course()
+    with connection() as conn:
+        result = funnel.overview(conn, course.course_id, 6, query=question)
+    assert result.route["kind_filter"] == "matched"
+    assert {candidate.source_id for candidate in result.candidates} == {reading}
+
+
+# --- named authors ("the Ortiz reading") ----------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "names"),
+    [
+        ("Make flashcards about the Ortiz reading", ("ortiz",)),
+        ("explain the main idea from ortiz", ("ortiz",)),
+        ("What does Ortiz mean by the long road?", ("ortiz",)),
+        ("Summarize Quintero's argument", ("quintero",)),
+        ("Study guide on the Ortiz and Quintero readings", ("ortiz", "quintero")),
+        ("Rivas et al. argue that change was slow", ("rivas",)),
+        ("quiz me on the Valle-Jiménez chapter", ("vallejimenez",)),
+        # Not author mentions: a topic, a verb, a comparison beyond the names.
+        ("Which organization modeled itself on Black Power?", ()),
+        ("I am reading about the treaty", ()),
+        ("Compare the Ortiz reading with the lecture", ()),
+        ("How does Ortiz compare with the other readings?", ()),
+        ("Summarize the Week 4 readings", ()),
+    ],
+)
+def test_names_mentioned_as_authors(text: str, names: tuple[str, ...]) -> None:
+    assert route.names_mentioned(text) == names
+
+
+def _author_course() -> tuple[object, dict[str, UUID]]:
+    course = make_course("Author Course")
+    files = {
+        "ortiz": "Ortiz_2022_Ch1.pdf",
+        "morales": "Morales_2014.pdf",
+        "delavega": "DeLucaDeLaVega_2015_p75-96.pdf",
+        "slides": "Ortiz_lecture_Week2.pdf",
+        "week2": "Week2 Quintero notes.pdf",
+    }
+    ids = {
+        key: insert_source(course.course_id, filename=name)
+        for key, name in files.items()
+    }
+    with connection() as conn:
+        conn.execute(
+            "UPDATE sources SET source_type = 'slides' WHERE source_id = ?",
+            (ids["slides"],),
+        )
+        conn.commit()
+    texts = {
+        "ortiz": "The long road: movements grew from local organizing in the valley.",
+        "morales": "Categories of identity were made by census forms and movements.",
+        "delavega": "Policy shifted as movements pressed congress for change.",
+        "slides": "Lecture outline on movements, organizing and the assigned readings.",
+        "week2": "Notes on the origins of movements before the war years began.",
+    }
+    for key, source in ids.items():
+        insert_chunk(source, texts[key], label="page 1")
+    return course, ids
+
+
+def test_a_named_author_resolves_to_a_whole_name_in_a_reading_filename() -> None:
+    course, ids = _author_course()
+    with connection() as conn:
+
+        def named(*names: str) -> set[UUID]:
+            found, _matched = route.name_sources(conn, course.course_id, names)
+            return set(found or ())
+
+        assert named("ortiz") == {ids["ortiz"]}, "slides name no author"
+        assert named("mora") == set(), "Mora is not Morales"
+        assert named("vega") == named("deluca") == {ids["delavega"]}
+        # A filename that starts with a week names no author.
+        assert named("quintero") == set()
+        assert route.name_sources(conn, course.course_id, ("cesar", "ortiz")) == (
+            (ids["ortiz"],),
+            ("ortiz",),
+        )
+
+
+def test_a_named_author_narrows_the_search_and_an_unknown_one_fails_open() -> None:
+    course, ids = _author_course()
+    with connection() as conn:
+        named = funnel.retrieve(
+            conn,
+            course.course_id,
+            "What does Ortiz say about movements?",
+            load_retrieval_policy(),
+        )
+        unknown = funnel.retrieve(
+            conn,
+            course.course_id,
+            "What does Chavez say about movements?",
+            load_retrieval_policy(),
+        )
+    assert named.route["author_filter"] == "matched"
+    assert named.route["authors"] == ["ortiz"]
+    assert {c.source_id for c in named.candidates} == {ids["ortiz"]}
+    assert unknown.route["author_filter"] == "no_match"
+    assert len({c.source_id for c in unknown.candidates}) > 1
+
+
+def test_a_resolved_author_skips_the_relevance_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Task wording ("make flashcards about...") scores low against the
+    right reading's passages, like a week request does."""
+    from src.backend.retrieval import rerank
+
+    monkeypatch.setattr(
+        provider, "rerank_scores", lambda _m, _q, texts: [-9.0] * len(texts)
+    )
+    candidate = Candidate(
+        chunk_id=uuid4(),
+        source_id=uuid4(),
+        locator_id=uuid4(),
+        chunk_index=0,
+        text="a passage",
+        layers=frozenset({"keyword"}),
+        rank=1.0,
+    )
+    policy = load_rerank_policy().model_copy(update={"relevance_floor": -7.0})
+    question = "Make flashcards about the Ortiz reading"
+    with pytest.raises(rerank.NothingAboveFloorError):
+        select_for_generation(question, (candidate,), policy, require_relevance=True)
+    assert select_for_generation(
+        question,
+        (candidate,),
+        policy,
+        require_relevance=True,
+        addressed=rerank.addressed_by_route({"author_filter": "matched"}),
+    )
+    assert not rerank.addressed_by_route({"author_filter": "no_match"})

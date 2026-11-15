@@ -32,6 +32,7 @@ class ModelProfile(BaseModel):
     output_token_limit: int | None = Field(default=None, ge=1)
     context_window_tokens: int | None = Field(default=None, ge=1)
     temperature: float | None = Field(default=None, ge=0.0, le=2.0)
+    allow_local_fallback: bool = True
     notes: str = ""
 
     @model_validator(mode="after")

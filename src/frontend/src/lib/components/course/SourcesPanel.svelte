@@ -13,6 +13,7 @@
   import { toast } from '$lib/stores/toast.svelte';
   import { formatBytes } from '$lib/utils/format';
   import { humanize, plural } from '$lib/utils/labels';
+  import { formatWeeks, parseWeeks, sameWeeks, weekOriginLabel } from '$lib/utils/weeks';
 
   type SourceView =
     paths['/courses/{course_id}/sources']['get']['responses'][200]['content']['application/json'][number];
@@ -26,6 +27,7 @@
     courseId: string;
     sources: SourceView[];
     onchanged: () => Promise<void>;
+    statusNotice?: string;
   }
 
   interface PendingFile {
@@ -36,7 +38,7 @@
     state: 'waiting' | 'uploading';
   }
 
-  let { courseId, sources, onchanged }: Props = $props();
+  let { courseId, sources, onchanged, statusNotice = '' }: Props = $props();
 
   let sourceType = $state<SourceChoice>('auto');
   let uploading = $state(false);
@@ -104,6 +106,7 @@
       state: 'waiting'
     }));
     pendingFiles = batch;
+    let uploaded = 0;
     try {
       for (let index = 0; index < files.length; index += 1) {
         const file = files[index];
@@ -115,11 +118,14 @@
         form.append('file', file);
         if (sourceType !== 'auto') form.append('source_type', sourceType);
         try {
-          await api.POST('/courses/{course_id}/sources', {
+          const res = await api.POST('/courses/{course_id}/sources', {
             params: { path: { course_id: courseId } },
-            body: form as unknown as UploadBody
+            body: form as unknown as UploadBody,
+            signal: AbortSignal.timeout(180_000)
           });
-          await onchanged().catch(() => undefined);
+          if (res.error) throw res.error;
+          uploaded += 1;
+          if (uploaded === 1 && files.length > 1) void onchanged().catch(() => undefined);
         } catch (caught) {
           // Keep going: one bad file should not drop the rest of the batch.
           uploadError = files.length > 1 ? new Error(`${file.name}: ${errorText(caught)}`) : caught;
@@ -131,6 +137,8 @@
       if (fileInput) fileInput.value = '';
       uploading = false;
       pendingFiles = [];
+      // A timed-out request can still have committed the file locally.
+      void onchanged().catch(() => undefined);
     }
   }
 
@@ -202,6 +210,35 @@
       const { error: err } = await api.PATCH('/courses/{course_id}/sources/{source_id}', {
         params: { path: { course_id: courseId, source_id: sourceId } },
         body: { source_type: next as SourceType }
+      });
+      if (err) throw err;
+      await onchanged();
+    } catch (caught) {
+      actionError = caught;
+    } finally {
+      busyId = null;
+    }
+  }
+
+  /** Save typed weeks; `null` returns the source to the inferred weeks. */
+  async function setWeeks(source: SourceView, text: string | null) {
+    if (busyId) return;
+    let weeks: number[] | null = null;
+    if (text !== null) {
+      weeks = parseWeeks(text);
+      if (weeks === null) {
+        actionError = new Error('Weeks are numbers from 1 to 52, like "3", "2, 4" or "6-7".');
+        return;
+      }
+      // Retyping the weeks already shown changes nothing.
+      if (sameWeeks(weeks, source.weeks ?? [])) return;
+    }
+    busyId = source.source_id;
+    actionError = null;
+    try {
+      const { error: err } = await api.PUT('/courses/{course_id}/sources/{source_id}/weeks', {
+        params: { path: { course_id: courseId, source_id: source.source_id } },
+        body: { weeks }
       });
       if (err) throw err;
       await onchanged();
@@ -288,6 +325,7 @@
       </div>
     </div>
     {#if uploadError}<div class="mt-4"><ErrorBanner error={uploadError} /></div>{/if}
+    {#if statusNotice}<p class="mt-3 text-sm text-muted" role="status">{statusNotice}</p>{/if}
   </Card>
 
   {#if actionError}<ErrorBanner error={actionError} />{/if}
@@ -328,8 +366,7 @@
             <div class="min-w-0 flex-1">
               <a href={`/courses/${courseId}/sources/${source.source_id}`} class="truncate text-sm font-medium text-accent-text hover:underline">{source.filename}</a>
               <p class="mt-0.5 text-xs text-subtle">{coverage(source)}</p>
-              <label class="mt-1.5 flex items-center gap-2 text-xs text-subtle">
-                <span class="sr-only">Type for {source.filename}</span>
+              <div class="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-subtle">
                 <select
                   aria-label={`Type for ${source.filename}`}
                   class="h-7 rounded-md border border-line bg-surface px-2 text-xs text-fg"
@@ -341,7 +378,29 @@
                     <option value={kind}>{humanize(kind)}</option>
                   {/each}
                 </select>
-              </label>
+                <span class="ml-2">Week</span>
+                <input
+                  aria-label={`Weeks for ${source.filename}`}
+                  class="h-7 w-20 rounded-md border border-line bg-surface px-2 text-xs text-fg placeholder:text-subtle"
+                  placeholder="none"
+                  title="Course weeks this file belongs to, like 3, 2, 4 or 6-7. Questions that name a week search these files."
+                  value={formatWeeks(source.weeks ?? [])}
+                  disabled={busyId === source.source_id}
+                  onchange={(event) => setWeeks(source, event.currentTarget.value)}
+                  onkeydown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); }}
+                />
+                <span>{weekOriginLabel(source.week_origin)}</span>
+                {#if source.week_origin === 'user'}
+                  <button
+                    type="button"
+                    class="text-accent-text underline-offset-2 hover:underline disabled:opacity-50"
+                    disabled={busyId === source.source_id}
+                    onclick={() => setWeeks(source, null)}
+                  >
+                    Use detected
+                  </button>
+                {/if}
+              </div>
               {#if source.error_message}
                 <p class="mt-1 text-xs text-danger-text">{source.error_message}</p>
               {/if}

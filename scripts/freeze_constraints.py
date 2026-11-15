@@ -66,14 +66,50 @@ def _requirement_names() -> list[str]:
     return names
 
 
+def _key(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name.lower())
+
+
+def _platform_specific() -> set[str]:
+    """Dependencies with an environment marker. Only one platform installs
+    each (onnxruntime off Windows, onnxruntime-windowsml on it)."""
+    data = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
+    project = data["project"]
+    groups: list[list[str]] = [list(project.get("dependencies", []))]
+    groups.extend(project.get("optional-dependencies", {}).values())
+    marked: set[str] = set()
+    for group in groups:
+        for raw in group:
+            match = re.match(r"\s*([A-Za-z0-9][A-Za-z0-9._-]*)", raw)
+            if match is not None and ";" in raw:
+                marked.add(_key(match[1]))
+    return marked
+
+
+def _current_pins() -> dict[str, str]:
+    if not CONSTRAINTS.exists():
+        return {}
+    pins: dict[str, str] = {}
+    for line in CONSTRAINTS.read_text(encoding="utf-8").splitlines():
+        if "==" in line and not line.lstrip().startswith("#"):
+            pins[_key(line.split("==", 1)[0].strip())] = line.strip()
+    return pins
+
+
 def _pins() -> list[str]:
     pins: list[str] = []
     missing: list[str] = []
+    elsewhere = _platform_specific()
+    current = _current_pins()
     for name in _requirement_names():
         try:
             pins.append(f"{name}=={version(name)}")
         except PackageNotFoundError:
-            missing.append(name)
+            # Another platform's dependency: keep the pin it was frozen with.
+            if _key(name) in elsewhere and _key(name) in current:
+                pins.append(current[_key(name)])
+            else:
+                missing.append(name)
     if missing:
         raise SystemExit("not installed, cannot freeze: " + ", ".join(sorted(missing)))
     return sorted(pins, key=str.lower)

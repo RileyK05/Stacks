@@ -1,4 +1,6 @@
 mod backend;
+mod browser;
+mod canvas;
 mod companion;
 mod exports;
 mod library;
@@ -33,6 +35,16 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             backend::backend_info,
+            browser::browser_open,
+            browser::browser_navigate,
+            browser::browser_state,
+            browser::browser_prepare_step,
+            browser::browser_act,
+            browser::browser_pin,
+            browser::browser_close,
+            canvas::canvas_sign_in,
+            canvas::canvas_session,
+            canvas::close_canvas_sign_in,
             companion::show_companion,
             companion::set_companion_pinned,
             companion::show_library,

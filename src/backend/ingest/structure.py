@@ -5,7 +5,7 @@ from __future__ import annotations
 import io
 import re
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, BinaryIO
 
 from src.backend.ingest.extract import ExtractedSource
 from src.backend.rag.segment import ContainerSpan, containers
@@ -179,11 +179,11 @@ def _heading_start(
 
 
 def pdf_containers(
-    extracted: ExtractedSource, pdf_bytes: bytes
+    extracted: ExtractedSource, pdf: bytes | BinaryIO
 ) -> tuple[ContainerSpan, ...]:
     import pypdf
 
-    reader = pypdf.PdfReader(io.BytesIO(pdf_bytes))
+    reader = pypdf.PdfReader(io.BytesIO(pdf) if isinstance(pdf, bytes) else pdf)
     headings = _outline_headings(reader)
     origin = "source"
     allow_page_start = True

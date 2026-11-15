@@ -18,11 +18,42 @@ query_prefix = ""
 document_prefix = ""
 
 [ingest]
-# Chunks embedded per model.forward call. CPU batch sizes 32-64 are
-# typical; larger batches trade RAM for throughput.
-batch_size = 32
+# Texts per ONNX call after grouping by token length. Smaller batches
+# cut padding and reduce the size of temporary inference buffers.
+batch_size = 4
 
 [query]
 # The retrieval seam embeds one query per ask. Candidates must exceed
 # this dot product to count as relevant at all.
 min_similarity = 0.0
+
+[memory]
+# The embedding model and the reranker hold 0.7 GB or more once loaded.
+# Free them after this many seconds without a search or an upload; the
+# next one loads them again in a few seconds.
+release_after_idle_seconds = 300
+# On a machine with this much RAM or less, the CPU encoders keep their
+# weights mapped from the model file instead of copying them into a
+# faster layout: the embedder commits ~80 MB instead of ~500 MB, and
+# Windows can drop those pages under pressure rather than paging them
+# out. Embedding is about 20% slower. 0 = never.
+lean_at_or_below_ram_gb = 8
+
+[cpu]
+# Threads per encoder; 0 = half the logical cores. Using every core made
+# each step wait for the slowest (efficiency) core: on a 4+4-core laptop,
+# 4 threads embedded as fast as 7 with 40% less CPU time.
+encoder_threads = 0
+
+[device]
+# Where the embedder and the reranker run. "auto" uses a GPU when the ONNX
+# Runtime build has one and its output matches the CPU's on a fixed probe
+# (checked once, remembered in models/encoders/devices.json): CUDA or AMD's
+# runtimes when installed, else DirectML on Windows, which covers Intel Arc,
+# AMD and NVIDIA. A GPU that fails at load or mid-run falls back to the CPU.
+# "gpu" re-checks even after a failure; "cpu" never tries a GPU. On an
+# Intel Arc 140V the embedder ran 3.3x faster with 13x less CPU time.
+encoder_device = "auto"
+# On a laptop with two GPUs: "high_performance" (the discrete one) or
+# "minimum_power" (the integrated one, which drains the battery less).
+gpu_preference = "high_performance"

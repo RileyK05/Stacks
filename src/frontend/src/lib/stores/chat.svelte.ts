@@ -1,4 +1,5 @@
 import { api } from '$lib/api/client';
+import { ApiError } from '$lib/api/errors';
 import type { components } from '$lib/api/schema';
 import { openSession, type WorkspaceSession } from '$lib/stores/workspace.svelte';
 
@@ -6,7 +7,42 @@ export type ConversationSummary = components['schemas']['ConversationSummaryView
 export type ModelChoice = components['schemas']['ModelChoiceView'];
 type MessageView = components['schemas']['MessageView'];
 type AnswerView = components['schemas']['AnswerView'];
+type TurnView = components['schemas']['TurnView'];
 export type Citation = components['schemas']['CitationView'];
+
+const stages = {
+  preparing: 'Preparing your question…',
+  searching: 'Searching your course material…',
+  generating: 'Generating a reply…',
+  checking: 'Checking the reply and citations…'
+};
+
+type ChatEvent =
+  | { event: 'phase'; phase: keyof typeof stages }
+  | { event: 'preview'; text: string }
+  | { event: 'done'; turn: TurnView }
+  | { event: 'error'; status: number; detail: string };
+
+export async function* chatEvents<E = ChatEvent>(body: ReadableStream<Uint8Array>): AsyncGenerator<E> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let pending = '';
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      pending += decoder.decode(value, { stream: !done });
+      const lines = pending.split('\n');
+      pending = lines.pop() ?? '';
+      for (const line of lines) if (line.trim()) yield JSON.parse(line) as E;
+      if (done) {
+        if (pending.trim()) yield JSON.parse(pending) as E;
+        break;
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
 
 /** One question and its reply, as the chat shows them. */
 export interface Turn {
@@ -15,6 +51,9 @@ export interface Turn {
   messageId: string | null;
   /** Chat body (workspace blocks lifted out server-side); null while waiting. */
   answer: string | null;
+  phase: string;
+  preview: string;
+  stopped: boolean;
   /** The material had nothing relevant: a real reply, not an error. */
   noMatch: boolean;
   workspace: WorkspaceSession[];
@@ -41,6 +80,9 @@ function emptyTurn(question: string, bigger: boolean): Turn {
     question,
     messageId: null,
     answer: null,
+    phase: stages.preparing,
+    preview: '',
+    stopped: false,
     noMatch: false,
     workspace: [],
     withheld: [],
@@ -135,11 +177,12 @@ export class CourseChats {
   /** Questions still waiting for their reply, by chat: switching away and
    * back keeps showing them instead of dropping them from the thread. */
   private pending = new Map<string, Turn>();
+  private requests = new Map<Turn, AbortController>();
   private removed = new Set<string>();
 
   /** Whether the open thread is waiting for a reply. */
   get sending(): boolean {
-    return this.turns.some((turn) => turn.answer === null && !turn.error);
+    return this.turns.some((turn) => turn.answer === null && !turn.error && !turn.stopped);
   }
 
   active = $derived(
@@ -246,25 +289,45 @@ export class CourseChats {
 
   private async run(turn: Turn): Promise<Turn> {
     let conversationId: string | null = null;
+    const controller = new AbortController();
+    this.requests.set(turn, controller);
+    turn.phase = stages.preparing;
     try {
       conversationId = await this.ensureConversation();
+      controller.signal.throwIfAborted();
       this.pending.set(conversationId, turn);
       await this.patching.catch(() => undefined);
+      controller.signal.throwIfAborted();
       const { data, error } = await api.POST(
-        '/courses/{course_id}/conversations/{conversation_id}/messages',
+        '/courses/{course_id}/conversations/{conversation_id}/messages/stream',
         {
           params: { path: { ...this.path, conversation_id: conversationId } },
-          body: { question: turn.question, bigger_model: turn.bigger }
+          body: { question: turn.question, bigger_model: turn.bigger },
+          parseAs: 'stream',
+          signal: controller.signal
         }
       );
-      if (error || !data) throw error ?? new Error('unexpected empty response');
-      applyReply(turn, data.reply);
+      if (error || !data) throw error ?? new Error('The reply stream was empty.');
+      let result: TurnView | null = null;
+      for await (const update of chatEvents(data)) {
+        if (update.event === 'phase') turn.phase = stages[update.phase];
+        if (update.event === 'preview') turn.preview = update.text;
+        if (update.event === 'error') throw new ApiError(update.status, update.detail);
+        if (update.event === 'done') result = update.turn;
+      }
+      if (!result) throw new Error('The reply stream ended before the answer was saved.');
+      applyReply(turn, result.reply);
       turn.showSources = false;
-      if (!this.removed.has(data.conversation.conversation_id)) this.upsert(data.conversation);
+      if (!this.removed.has(conversationId)) this.upsert(result.conversation);
       if (!turn.noMatch) void this.loadCitations(turn);
     } catch (caught) {
-      turn.error = caught;
+      if (controller.signal.aborted) turn.stopped = true;
+      else turn.error = caught;
     } finally {
+      if (this.requests.get(turn) === controller) {
+        this.requests.delete(turn);
+        turn.preview = '';
+      }
       if (conversationId && this.pending.get(conversationId) === turn) {
         this.pending.delete(conversationId);
       }
@@ -275,9 +338,18 @@ export class CourseChats {
   /** Ask again after an error, in place: the question is not added twice
    * (the server only stores a question together with its reply). */
   async retry(turn: Turn): Promise<Turn | null> {
-    if (turn.answer !== null || !turn.error || !this.turns.includes(turn)) return null;
+    if (turn.answer !== null || (!turn.error && !turn.stopped) || !this.turns.includes(turn)) return null;
     turn.error = null;
+    turn.stopped = false;
     return this.run(turn);
+  }
+
+  stop(turn: Turn): void {
+    const controller = this.requests.get(turn);
+    if (!controller || turn.answer !== null) return;
+    turn.phase = 'Stopping…';
+    turn.preview = '';
+    controller.abort();
   }
 
   async loadCitations(turn: Turn): Promise<void> {

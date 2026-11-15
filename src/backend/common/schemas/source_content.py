@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
 from pydantic import Field
@@ -36,4 +37,9 @@ class Source(BaseRecord):
     chunk_count: int = 0
     ingestion_stage: str | None = None
     index_stale: bool = False
+    # The weeks the source belongs to and where they came from
+    # (common.source_weeks): set by hand, named in the filename, or
+    # matched from the syllabus. Empty with no origin when unplaced.
+    weeks: list[int] = Field(default_factory=list)
+    week_origin: Literal["user", "canvas", "filename", "syllabus"] | None = None
     created_at: datetime = Field(default_factory=_now)

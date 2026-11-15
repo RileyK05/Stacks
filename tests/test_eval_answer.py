@@ -81,6 +81,15 @@ def test_natural_missing_information_refusal_is_recognized() -> None:
     assert ok, why
 
 
+def test_minicpm_missing_evidence_language_is_recognized() -> None:
+    assert refusal_check(
+        "I could not find the professor's office phone number in the provided passages."
+    )[0]
+    assert refusal_check(
+        "I could not find the answer in the passages retrieved for this question."
+    )[0]
+
+
 def test_steer_check_rejects_fillin_and_accepts_redirect() -> None:
     ok, why = steer_check(
         "Let's work through why [1] applies, and I'll set up practice."

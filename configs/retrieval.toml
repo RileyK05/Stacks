@@ -1,5 +1,5 @@
 [version]
-retrieval_config_version = "4"
+retrieval_config_version = "7"
 
 [funnel]
 # Per-seam candidate limits before fusion.
@@ -7,11 +7,18 @@ keyword_limit = 20
 graph_limit = 10
 generated_lookup_weight = 0.35
 embedding_limit = 15
-# Final cited set size after fusion.
-final_k = 10
+# Fusion width before the reranker. 10 cut embedding hits the cross-encoder
+# would have ranked in the top few (round-6 A01, A10, A12). The prompt
+# still keeps only generation_k.
+final_k = 30
 # How many embedding-only candidates (found by no other layer) may enter
-# the final set. 0 disables semantic expansion.
-embedding_only_quota = 3
+# the final set. 0 disables semantic expansion. 3 hid a report's own title
+# page ("... Reached a Record 14 Million in 2023"), which the cross-encoder
+# scores above every passage that got in: the keyword seam ranked it 29th
+# (one mention of each word loses to long passages that repeat them), so it
+# was the fourth embedding-only hit. Fusion's job is recall; the reranker
+# decides what the prompt keeps.
+embedding_only_quota = 6
 
 [rerank]
 # Cross-encoder stage between retrieval and generation (plan §5.3, §6.4):
@@ -22,7 +29,9 @@ embedding_only_quota = 3
 # fused order if the reranker cannot load.
 enabled = true
 model = "cross-encoder/ms-marco-MiniLM-L6-v2"
-generation_k = 6
+# Prompt width after the cross-encoder. 12 keeps a footnote the encoder
+# ranks just outside 6 (round-6 A19) without exceeding the material budget.
+generation_k = 12
 # Score mode (plan-score-retrieval.md Phase 3): wide pool, cross-encoder
 # score every anchor, keep what clears the floor. Ships "top_k" until the
 # floor is calibrated with scripts/calibrate_rerank.py. The sentinel floor
@@ -31,6 +40,15 @@ mode = "top_k"
 pool_limit = 60
 min_score = -1000.0
 max_drop = 1000.0
+# Relevance gate for tutor answers (R6-NEW-l): when the best candidate
+# scores below this, the tutor says nothing relevant was found instead of
+# answering from unrelated passages. Calibrated on a 42-file course: off-
+# topic questions topped out at -8.8 (most below -9.5), real ones at -5.3
+# or above, including task requests ("Make flashcards about the X
+# reading") and follow-ups scored with their chat context. Questions that
+# name a week or a label skip the gate: the encoder scores "Summarize the
+# Week 4 readings" as low as an off-topic question.
+relevance_floor = -7.0
 
 [score]
 # Wide per-seam limits used only in score mode.

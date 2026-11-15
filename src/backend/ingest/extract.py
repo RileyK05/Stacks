@@ -19,10 +19,15 @@ import logging
 import math
 import re
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
 from pathlib import PurePath
+from typing import TYPE_CHECKING, Any, BinaryIO
 from uuid import UUID, uuid4
+
+if TYPE_CHECKING:
+    from PIL.Image import Image
 
 from src.backend.common import storage
 from src.backend.common.lifecycle_config import load_lifecycle_policy
@@ -59,6 +64,14 @@ _XLSX_MIME = f"{_OFFICE}.spreadsheetml.sheet"
 # row may have before it looks like spaced-out prose rather than a table.
 _TABLE_COLUMN_SLACK = 2
 _TABLE_MAX_COLUMNS = 6
+# Layout mode places glyphs by position, so a kerned or letter-spaced font
+# comes out as "Unau th ori zed". A layout page whose words are missing from
+# the plain text by more than this share (and count) is not used. On one
+# course export, damaged pages scored 0.04-0.16 and every real table page
+# 0.00-0.02.
+_LAYOUT_MAX_FOREIGN_SHARE = 0.03
+_LAYOUT_MIN_FOREIGN_WORDS = 5
+_LETTER_RUN = re.compile(r"[^\W\d_]+")
 # Old-style digits stored as glyph names (`/one.o`, `/one.o$`, `/one.osf`).
 # Glyph names can coexist with ambiguous punctuation-to-digit font maps.
 # Detect them for OCR; rewriting only the named digits would invent numbers.
@@ -133,16 +146,18 @@ _EXTENSION_MIME = {
 
 
 def resolve_mime_type(filename: str, declared: str | None) -> str:
-    """The MIME type to store and ingest under: the declared one
-    (normalized), or — when that is not one we can ingest — the type the
-    file's extension names. Returns the normalized declared type when
-    neither works, so the caller's rejection names what the client sent."""
+    """Use specific file extensions when the browser supplies a generic MIME type."""
     normalized = (declared or "").split(";", 1)[0].strip().lower()
     normalized = _MIME_ALIASES.get(normalized, normalized)
+    extension = PurePath(filename.replace("\\", "/")).suffix.lower()
+    inferred = _EXTENSION_MIME.get(extension)
+    if inferred is not None and (
+        normalized == "text/plain" or inferred not in _TEXT_MIME_EXACT
+    ):
+        return inferred
     if normalized in INGESTABLE_MIME_TYPES:
         return normalized
-    extension = PurePath(filename.replace("\\", "/")).suffix.lower()
-    return _EXTENSION_MIME.get(extension, normalized or "application/octet-stream")
+    return inferred or normalized or "application/octet-stream"
 
 
 @dataclass(frozen=True)
@@ -578,14 +593,19 @@ def _extract_office(
 ) -> ExtractedSource:
     from src.backend.ingest import office
 
-    raw = read_pdf_bytes(course_id, source_id, stored_encoding)
-    if mime_type == _DOCX_MIME:
-        text = clean_text(office.docx_text(raw))
-        if not text.strip():
-            raise EmptyExtractionError(source_id)
-        return ExtractedSource(text=text, locators=_markdown_locators(text))
-    read_pages = office.pptx_pages if mime_type == _PPTX_MIME else office.xlsx_pages
-    pages = read_pages(raw)
+    with storage.open_stored(
+        course_id,
+        source_id,
+        stored_encoding,
+        max_decompressed_bytes=load_lifecycle_policy().max_decompressed_bytes,
+    ) as stream:
+        if mime_type == _DOCX_MIME:
+            text = clean_text(office.docx_text(stream))
+            if not text.strip():
+                raise EmptyExtractionError(source_id)
+            return ExtractedSource(text=text, locators=_markdown_locators(text))
+        read_pages = office.pptx_pages if mime_type == _PPTX_MIME else office.xlsx_pages
+        pages = read_pages(stream)
     if not any(text.strip() for _label, text in pages):
         raise EmptyExtractionError(source_id)
     page_texts = [clean_text(text) for _label, text in pages]
@@ -622,27 +642,32 @@ def read_pdf_bytes(
     )
 
 
+def open_pdf(
+    course_id: UUID, source_id: UUID, stored_encoding: str | None
+) -> AbstractContextManager[BinaryIO]:
+    return storage.open_stored(
+        course_id,
+        source_id,
+        stored_encoding,
+        max_decompressed_bytes=load_lifecycle_policy().max_decompressed_bytes,
+    )
+
+
 def _pdf_page_texts(
     course_id: UUID,
     source_id: UUID,
     stored_encoding: str | None,
     raw_pdf_bytes: bytes | None,
 ) -> tuple[list[str], ExtractionReport]:
-    if raw_pdf_bytes is not None:
-        raw = raw_pdf_bytes
-    else:
-        # Every read goes through the capped seam regardless of stored
-        # encoding: read_stored's identity branch applies the ceiling
-        # itself (review catch #3's PDF fix — the branches were
-        # character-for-character identical and are collapsed here).
-        raw = storage.read_stored(
-            course_id,
-            source_id,
-            stored_encoding,
-            max_decompressed_bytes=load_lifecycle_policy().max_decompressed_bytes,
-        )
-    pypdf_pages = _pypdf_pages(raw)
-    pdfium_pages = _pdfium_texts(raw)
+    source = (
+        io.BytesIO(raw_pdf_bytes)
+        if raw_pdf_bytes is not None
+        else open_pdf(course_id, source_id, stored_encoding)
+    )
+    with source as stream:
+        pypdf_pages = _pypdf_pages(stream)
+        stream.seek(0)
+        pdfium_pages = _pdfium_texts(stream)
     chosen: list[str] = []
     for index, (primary, has_table) in enumerate(pypdf_pages):
         alternate = None
@@ -653,10 +678,10 @@ def _pdf_page_texts(
     return chosen, assess_pages(chosen, min_page_chars=min_chars, quality_floor=floor)
 
 
-def _pypdf_pages(raw: bytes) -> list[tuple[str, bool]]:
+def _pypdf_pages(stream: BinaryIO) -> list[tuple[str, bool]]:
     import pypdf
 
-    reader = pypdf.PdfReader(io.BytesIO(raw))
+    reader = pypdf.PdfReader(stream)
     pages: list[tuple[str, bool]] = []
     for page in reader.pages:
         plain = clean_text(page.extract_text() or "")
@@ -665,11 +690,30 @@ def _pypdf_pages(raw: bytes) -> list[tuple[str, bool]]:
             continue
         layout = clean_text(page.extract_text(extraction_mode="layout") or "")
         normalized, has_table = _normalize_layout_tables(layout)
+        if has_table and layout_splits_words(normalized, plain):
+            # A chart's data rows made the page look like a table, but
+            # layout mode also broke its prose into fragments and wove
+            # it into the chart's column. The plain text keeps the words.
+            has_table = False
         pages.append((normalized if has_table else plain, has_table))
     return pages
 
 
-def _pdfium_texts(raw: bytes) -> list[str] | None:
+def layout_splits_words(layout: str, plain: str) -> bool:
+    """Whether layout text breaks words the plain text has whole. A real
+    table's words are the plain text's words with different spacing, so
+    almost none are missing; a kerned heading or a letter-spaced chart
+    title comes out as fragments ("Unau th ori zed I mm igran t")."""
+    vocabulary = {word.casefold() for word in _LETTER_RUN.findall(plain)}
+    words = [word.casefold() for word in _LETTER_RUN.findall(layout)]
+    foreign = sum(1 for word in words if word not in vocabulary)
+    return (
+        foreign >= _LAYOUT_MIN_FOREIGN_WORDS
+        and foreign / max(1, len(words)) > _LAYOUT_MAX_FOREIGN_SHARE
+    )
+
+
+def _pdfium_texts(stream: BinaryIO) -> list[str] | None:
     """Per-page text from pypdfium2, or None when it cannot read the file.
 
     A failure here keeps the pypdf text. It must not fail the source:
@@ -679,7 +723,7 @@ def _pdfium_texts(raw: bytes) -> list[str] | None:
 
     try:
         with PDFIUM_LOCK:
-            pdf = pdfium.PdfDocument(io.BytesIO(raw))
+            pdf = pdfium.PdfDocument(stream)
             try:
                 texts: list[str] = []
                 for index in range(len(pdf)):
@@ -782,43 +826,8 @@ def rasterize_pages_with_ids(
     used (Apache/BSD licensed, no system binary) rather than a renderer
     that would be AGPL or need an external install.
     """
-    import pypdfium2 as pdfium
-
-    raw = storage.read_stored(
-        course_id,
-        source_id,
-        stored_encoding,
-        max_decompressed_bytes=load_lifecycle_policy().max_decompressed_bytes,
-    )
-    with PDFIUM_LOCK:
-        pdf = pdfium.PdfDocument(io.BytesIO(raw))
-        try:
-            if pages is None:
-                indexes: Sequence[int] = range(min(len(pdf), max_pages))
-            else:
-                indexes = [index for index in pages if 0 <= index < len(pdf)][
-                    :max_pages
-                ]
-            renders: list[RasterizedPage] = []
-            for index in indexes:
-                page = pdf[index]
-                try:
-                    width, height = page.get_size()
-                    render_scale = _bounded_render_scale(
-                        width, height, scale, max_pixels
-                    )
-                    bitmap = page.render(scale=render_scale)
-                    try:
-                        with bitmap.to_pil() as image, io.BytesIO() as buffer:
-                            image.save(buffer, format="PNG")
-                            renders.append(RasterizedPage(index, buffer.getvalue()))
-                    finally:
-                        bitmap.close()
-                finally:
-                    page.close()
-            return renders
-        finally:
-            pdf.close()
+    with open_pdf(course_id, source_id, stored_encoding) as stream:
+        return _rasterize_pdf(stream, max_pages, scale, pages, max_pixels)
 
 
 def _bounded_render_scale(
@@ -840,14 +849,8 @@ def pdf_page_count(
 ) -> int:
     import pypdfium2 as pdfium
 
-    raw = storage.read_stored(
-        course_id,
-        source_id,
-        stored_encoding,
-        max_decompressed_bytes=load_lifecycle_policy().max_decompressed_bytes,
-    )
-    with PDFIUM_LOCK:
-        pdf = pdfium.PdfDocument(io.BytesIO(raw))
+    with open_pdf(course_id, source_id, stored_encoding) as stream, PDFIUM_LOCK:
+        pdf = pdfium.PdfDocument(stream)
         try:
             return len(pdf)
         finally:
@@ -856,7 +859,8 @@ def pdf_page_count(
 
 def pdf_page_plain_text(raw: bytes) -> list[str]:
     """Per-page text from a PDF's text layer. Empty strings are pages with no text."""
-    return [text for text, _has_table in _pypdf_pages(raw)]
+    with io.BytesIO(raw) as stream:
+        return [text for text, _has_table in _pypdf_pages(stream)]
 
 
 def rasterize_pdf_bytes(
@@ -871,37 +875,73 @@ def rasterize_pdf_bytes(
 
     Used for an uploaded quiz that is read once and never indexed.
     """
+    return _rasterize_pdf(raw, max_pages, scale, pages, max_pixels)
+
+
+def _rasterize_pdf(
+    source: bytes | BinaryIO,
+    max_pages: int,
+    scale: float,
+    pages: Sequence[int] | None,
+    max_pixels: int,
+) -> list[RasterizedPage]:
     import pypdfium2 as pdfium
 
+    # Each pdfium call holds the lock; PNG encoding, about three quarters of
+    # the time per page, does not. A cited-page preview then waits for one
+    # page render, not a whole OCR batch (R6-NEW-m).
     with PDFIUM_LOCK:
-        pdf = pdfium.PdfDocument(io.BytesIO(raw))
-        try:
-            if pages is None:
-                indexes: Sequence[int] = range(min(len(pdf), max_pages))
-            else:
-                indexes = [index for index in pages if 0 <= index < len(pdf)][
-                    :max_pages
-                ]
-            renders: list[RasterizedPage] = []
-            for index in indexes:
-                page = pdf[index]
-                try:
-                    width, height = page.get_size()
-                    render_scale = _bounded_render_scale(
-                        width, height, scale, max_pixels
-                    )
-                    bitmap = page.render(scale=render_scale)
-                    try:
-                        with bitmap.to_pil() as image, io.BytesIO() as buffer:
-                            image.save(buffer, format="PNG")
-                            renders.append(RasterizedPage(index, buffer.getvalue()))
-                    finally:
-                        bitmap.close()
-                finally:
-                    page.close()
-            return renders
-        finally:
+        pdf = pdfium.PdfDocument(source)
+    try:
+        with PDFIUM_LOCK:
+            count = len(pdf)
+        if pages is None:
+            indexes: Sequence[int] = range(min(count, max_pages))
+        else:
+            indexes = [index for index in pages if 0 <= index < count][:max_pages]
+
+        def scale_for(width: float, height: float) -> float:
+            return _bounded_render_scale(width, height, scale, max_pixels)
+
+        renders: list[RasterizedPage] = []
+        for index in indexes:
+            with PDFIUM_LOCK:
+                image = render_pdf_page(pdf, index, scale_for)
+            renders.append(RasterizedPage(index, png_bytes(image)))
+        return renders
+    finally:
+        with PDFIUM_LOCK:
             pdf.close()
+
+
+def render_pdf_page(
+    pdf: Any, index: int, scale_for: Callable[[float, float], float]
+) -> Image:
+    """Render one page of an open pypdfium2 document. The caller holds
+    PDFIUM_LOCK. `scale_for(width, height)` picks the render scale from the
+    page size in points.
+
+    The bitmap and page are closed here, and the image stays valid: pypdfium2
+    allocates render buffers in Python, and the default BGR bitmap is copied
+    into an RGB image. Encoding the image therefore needs no lock.
+    """
+    page = pdf[index]
+    try:
+        width, height = page.get_size()
+        bitmap = page.render(scale=scale_for(width, height))
+        try:
+            image: Image = bitmap.to_pil()
+            return image
+        finally:
+            bitmap.close()
+    finally:
+        page.close()
+
+
+def png_bytes(image: Image) -> bytes:
+    with image, io.BytesIO() as buffer:
+        image.save(buffer, format="PNG")
+        return buffer.getvalue()
 
 
 def rasterize_pages(

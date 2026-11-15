@@ -8,7 +8,7 @@ import re
 from uuid import UUID
 
 from src.backend.common import provider, work_repo
-from src.backend.common.citations import cited_numbers
+from src.backend.common.citations import cited_numbers, strip_citations
 from src.backend.common.companion_config import load_companion_policy
 from src.backend.common.db import connection
 from src.backend.common.prompt_registry import (
@@ -38,6 +38,7 @@ from src.backend.tutor.compose import parse_json_object
 from src.backend.tutor.office import NotAllowedError, _citations, is_graded_request
 
 _WORD = re.compile(r"\w{3,}")
+_CELL_ASSIGN = re.compile(r"\b([A-Z]{1,3})(\d+)\s*=\s*([^;|\n]+)", re.IGNORECASE)
 _LABEL_LINE = re.compile(
     r"^(?:paragraph|table row|row|slide|speaker notes|page|section)\s+\S+\s*$",
     re.IGNORECASE,
@@ -59,12 +60,72 @@ def _heading_words(text: str) -> set[str]:
     return found
 
 
+def _sheet_table(text: str) -> str:
+    """A spreadsheet edit written as `A1=value; B1=value` is the reader's
+    internal dump. The student needs a table they can read (R6-NEW-i)."""
+    found = list(_CELL_ASSIGN.finditer(text))
+    if len(found) < 2:
+        return text
+    residue = _CELL_ASSIGN.sub("", text)
+    residue = re.sub(r"(?i)\brow\s+\d+\s*:?", "", residue)
+    residue = re.sub(r"[;\s|]+", "", residue)
+    if residue:
+        return text
+    rows: dict[int, dict[str, str]] = {}
+    columns: list[str] = []
+    for match in found:
+        column, row = match.group(1).upper(), int(match.group(2))
+        rows.setdefault(row, {})[column] = match.group(3).strip()
+        if column not in columns:
+            columns.append(column)
+    columns.sort(key=lambda name: (len(name), name))
+    lines = [
+        "| " + " | ".join(columns) + " |",
+        "| " + " | ".join("---" for _ in columns) + " |",
+    ]
+    for row_number in sorted(rows):
+        lines.append(
+            "| "
+            + " | ".join(rows[row_number].get(column, "") for column in columns)
+            + " |"
+        )
+    return "\n".join(lines)
+
+
+def _is_cell_dump(text: str) -> bool:
+    return _sheet_table(text) != text
+
+
+def _bounded_sections(text: str, size: int) -> list[str]:
+    """Slices of about `size` characters that end on a paragraph or sentence
+    boundary, so a heading is not cut off mid-sentence (C5-2)."""
+    if len(text) <= size:
+        return [text] if text else [""]
+    parts: list[str] = []
+    start = 0
+    while start < len(text):
+        end = min(len(text), start + size)
+        if end < len(text):
+            window = text[start:end]
+            paragraph = window.rfind("\n\n")
+            sentence = max(window.rfind(". "), window.rfind(".\n"))
+            snap = paragraph if paragraph >= sentence else sentence
+            if snap > int(size * 0.6):
+                end = start + snap + (2 if window.startswith("\n\n", snap) else 1)
+                if window[snap] == ".":
+                    end = start + snap + 1
+        piece = text[start:end].strip()
+        if piece:
+            parts.append(piece)
+        if end <= start:
+            end = start + size
+        start = end
+    return parts or [text]
+
+
 def document_context(text: str, query: str) -> tuple[str, ContextCoverage]:
     policy = load_companion_policy()
-    sections = [
-        text[i : i + policy.section_chars]
-        for i in range(0, len(text), policy.section_chars)
-    ] or [text]
+    sections = _bounded_sections(text, policy.section_chars)
     words = set(_WORD.findall(query.casefold()))
     if len(text) <= policy.document_context_chars:
         chosen = list(range(len(sections)))
@@ -95,6 +156,12 @@ def document_context(text: str, query: str) -> tuple[str, ContextCoverage]:
         included_sections=[i + 1 for i in chosen],
         complete=len(chosen) == len(sections),
     )
+    if not coverage.complete:
+        content += (
+            "\n\nThe sections above are a partial snapshot. Text that is not "
+            "shown still exists in the student's document; do not describe the "
+            "document as cut off."
+        )
     return content, coverage
 
 
@@ -403,6 +470,18 @@ def answer(course_id: UUID, session_id: UUID, request: WorkAsk) -> WorkReply:
                 raise ValueError(
                     "The proposed edit did not replace an exact passage from "
                     "the reviewed draft. Try again or select a passage."
+                )
+            if _is_cell_dump(proposed_edit.original) or _is_cell_dump(
+                proposed_edit.replacement
+            ):
+                # The dump is how the sheet was read, not how a student
+                # pastes a row. A sheet edit does not cite course passages
+                # (R6-NEW-i).
+                proposed_edit = proposed_edit.model_copy(
+                    update={
+                        "replacement": _sheet_table(proposed_edit.replacement),
+                        "explanation": strip_citations(proposed_edit.explanation),
+                    }
                 )
             cited_text = proposed_edit.replacement + "\n" + proposed_edit.explanation
             text = (

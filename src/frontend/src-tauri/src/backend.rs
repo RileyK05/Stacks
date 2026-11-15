@@ -257,10 +257,13 @@ fn new_token() -> Result<String, getrandom::Error> {
 }
 
 fn watch_startup(stdout: impl Read, token: String, log_dir: Option<String>, status: SharedStatus) {
-    let mut lines = BufReader::new(stdout).lines();
-    while let Some(line) = lines.next() {
-        let line = match line {
-            Ok(line) => line,
+    let mut stdout = BufReader::new(stdout);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match stdout.read_until(b'\n', &mut line) {
+            Ok(0) => break,
+            Ok(_) => {}
             Err(err) => {
                 publish_status(
                     &status,
@@ -272,9 +275,9 @@ fn watch_startup(stdout: impl Read, token: String, log_dir: Option<String>, stat
                 return;
             }
         };
-        if let Some(port) = line
-            .trim()
-            .strip_prefix(PORT_ANNOUNCEMENT)
+        if let Some(port) = std::str::from_utf8(&line)
+            .ok()
+            .and_then(|line| line.trim().strip_prefix(PORT_ANNOUNCEMENT))
             .and_then(|port| port.parse::<u16>().ok())
         {
             let health_status = status.clone();
@@ -306,26 +309,11 @@ fn watch_startup(stdout: impl Read, token: String, log_dir: Option<String>, stat
                     )),
                 );
             }
-            // Drain stdout while the health thread waits for startup.
-            for line in lines {
-                if let Err(err) = line {
-                    publish_status(
-                        &status,
-                        Status::Failed(failure(
-                            &format!("could not read backend output: {err}"),
-                            &log_dir,
-                        )),
-                    );
-                    return;
-                }
-            }
-            publish_status(
-                &status,
-                Status::Failed(failure(
-                    "the backend exited before it became ready",
-                    &log_dir,
-                )),
-            );
+            let reason = match std::io::copy(&mut stdout, &mut std::io::sink()) {
+                Ok(_) => "the backend exited".into(),
+                Err(err) => format!("could not read backend output: {err}"),
+            };
+            publish_status(&status, Status::Failed(failure(&reason, &log_dir)));
             return;
         }
     }
@@ -338,7 +326,9 @@ fn watch_startup(stdout: impl Read, token: String, log_dir: Option<String>, stat
 fn publish_status(status: &SharedStatus, outcome: Status) {
     let (lock, ready) = &**status;
     if let Ok(mut current) = lock.lock() {
-        if matches!(*current, Status::Starting) {
+        if matches!(*current, Status::Starting)
+            || matches!((&*current, &outcome), (Status::Ready(_), Status::Failed(_)))
+        {
             *current = outcome;
             ready.notify_all();
         }
@@ -385,4 +375,27 @@ fn healthy(port: u16, token: &str) -> bool {
     let mut status_line = String::new();
     BufReader::new(stream).read_line(&mut status_line).is_ok()
         && status_line.split_whitespace().nth(1) == Some("200")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{publish_status, BackendInfo, SharedStatus, Status};
+    use std::sync::{Arc, Condvar, Mutex};
+
+    #[test]
+    fn backend_exit_invalidates_readiness() {
+        let status: SharedStatus = Arc::new((Mutex::new(Status::Starting), Condvar::new()));
+        let info = BackendInfo {
+            url: "http://127.0.0.1:1234".into(),
+            token: "fixture".into(),
+            log_dir: None,
+        };
+        publish_status(&status, Status::Ready(info.clone()));
+        assert!(matches!(*status.0.lock().unwrap(), Status::Ready(_)));
+        publish_status(&status, Status::Failed("the backend exited".into()));
+        publish_status(&status, Status::Ready(info));
+        assert!(
+            matches!(&*status.0.lock().unwrap(), Status::Failed(reason) if reason == "the backend exited")
+        );
+    }
 }

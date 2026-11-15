@@ -4169,3 +4169,559 @@ taking the lock, so a viewer request could still race ingestion. Every
 pdfium call on that route, including open and close, stays inside the lock.
 A workbook that stores cell text inline has no `xl/sharedStrings.xml`; that
 absence is not a missing-data warning.
+
+## 2026-10-13 — A miss is about the passages retrieved
+
+Round 6's false negatives were retrieval misses that the prompt then
+certified. "If the material does not contain the answer, say so plainly"
+lets the model announce that the course is silent when the gold passage
+never reached it. The honest line is that the passages retrieved do not
+contain the answer. Widening fusion (`final_k`) and the generation cutoff
+(`generation_k`) are different knobs: a passage can be fused first and
+still die at the cross-encoder cut, and score mode has to honor the same
+generation cap or turning it on floods the prompt. Score mode stays off
+until it is calibrated.
+
+A week list ("Weeks 1, 3 and 4", "weeks 1 to 5") is an address. A duration
+("2 weeks", "12 weeks") is not. When the only topic of an artifact request
+is a span of weeks, spread the retrieved passages across those sources;
+do not keyword-search the word "exam". A label pin ("Table 2.2") is not
+dropped because a week was also named.
+
+A reason clause makes "the request was rejected" a moderation refusal only
+when the reason is moderation language (sensitive, unsafe, high risk,
+policy). "Because Congress feared war" is an answer. "Not … until" affirms
+a point; "unless" does not. A passive restatement is correct only when the
+point's subject is the agent after "by". A spaced hyphen in prose
+("well - known") is not a bullet, and a `<br>` splits a table only at a
+pipe boundary. A partial document snapshot says later text still exists;
+it does not describe the document as cut off.
+
+Table summaries, query expansion, and author routing are still open. Those
+are representation and vocabulary problems, not another cutoff.
+
+## 2026-11-10 — Cache ingest work under its producing inputs
+
+OCR page results survive partial runs under the file, route, prompt and render
+identity. Reindexing can copy a valid window vector from the active revision
+when its text hash and encoder fingerprint match. Both checks prevent a retry
+from silently carrying forward results from a changed model or prompt.
+
+On the Intel Core Ultra desktop, the pinned Granite INT8 export reduced peak
+working set but lost two top-ranked SciFact hits out of 36. The FP32 encoder
+remains the default. Measure both fresh and mixed indexes before adopting an
+alternative encoder for an existing library.
+
+## 2026-11-11 — Measure stored precision separately from model precision
+
+On the same SciFact split, the pinned FP16 Granite export halved model file
+size and matched FP32 retrieval, but did not reduce peak working set or CPU
+time on the long-passage workload. Quantizing only feed-forward matrices or
+only the middle layers still lost a top-ranked hit. Quantizing stored FP32
+vectors to FP16 or per-vector INT8 preserved all 36 top-ranked IDs in this
+sample. Measure a full library scan and compatibility before changing storage.
+The 512-token search window had the best balance of compute and labeled
+passage recall in the 256–1024 token sweep.
+
+In local generation, keep repeated evidence ahead of the changing question
+and history to reuse the prompt prefix. The MiniCPM fixture reused 6,105
+tokens after this change, compared with 347 before it. An INT8 KV cache saved
+buffer space but failed on the first Vulkan request, including with FP16
+values and INT8 keys. Keep the runtime's default cache precision.
+
+## 2026-11-11 — Validate grounded replies during streamed chat
+
+An empty citation set needs a separate check from invalid citation numbers.
+Retry uncited factual replies once and withhold an unsupported answer. Recognize
+explicit missing-evidence language in the mechanical eval. It missed honest
+MiniCPM refusals using “I could not find”. Code workspace repair starts from the
+requested shape and the source material so it does not echo broken JSON.
+
+Chat cancellation closes the HTTP request and drops an uncommitted turn.
+Progress and paragraph previews can arrive before completion, with preview
+markers checked against the material count. An aborted upstream request can
+have unknown usage, so retain the incomplete usage entry.
+
+## 2026-11-11 — Test the actual MiniMax reply and document formats
+
+MiniMax may return a flat quiz or a sheet with rows keyed by column name even
+when the endpoint accepts a response schema. Normalize these known shapes
+before the normal validation gates. Measure question count again after
+practice filtering, and send the missing count and kept stems on repair.
+
+Generic browser MIME declarations can send Office files through text decoding.
+Resolve their actual format from the filename before storage and correct old
+metadata after a successful reindex. Keep formula text even when a workbook
+has no cached result. Compare original byte hashes during course export so
+damaged local copies do not become valid-looking portable archives.
+
+## 2026-11-11 — A week is stored, not read from a filename
+
+A real course export kept each week's files in a "Week 02" folder. Only the
+slide decks carried a week in their filenames; the readings ("Ortiz_2022_Ch1
+.pdf") carried none, and the app has no folder import. A week filter then
+matched one source, the slides, so it applied and dropped every reading of
+that week. The fail-open rule never fired because something matched. A
+partial match is worse than no match.
+
+The syllabus outline already lists each week's readings by author, year and
+pages. Matching on the whole first-author surname token and the year keeps
+"Ortiz" (2022) apart from "Ortis" (1967) and "Mora" from "Morales";
+page or chapter overlap, measured against the smaller range, splits one
+author read in two parts and places a file excerpted across two weeks in both.
+Ranges that only touch (pages 20-23 against 23-35) are not a match. A file the
+outline cannot place to three weeks or fewer gets nothing, because a wrong
+week hides a reading from the question. On that course every one of 30
+readings landed in its folder's week.
+
+A filename week outranks the syllabus: it is a statement, the match is an
+inference. A hand-set week outranks both and may say "no week". One reading
+assigned in two weeks is one upload (content dedupe), so week is
+many-to-many. Inferred weeks are derived data and are recomputed on import
+instead of exported.
+
+OCR failures that differ only in their page list are one sentence. With no
+provider, every 4-page batch had appended the same cause.
+
+A week found the right sources, but a week holds slides and readings, and
+"summarize the Week 4 readings" spent its slots on two slide decks. The word
+"readings" names a kind of source the way "Week 4" names a week, so it is an
+address too: it narrows within the week, never outside it, and fails open
+when no source has that type. Singular "reading" counts only after a
+determiner or an author's name, since "I am reading about" is a verb.
+
+## 2026-11-11 — The relevance floor is a gate, scored on the search text
+
+Retrieval always returned something, so an off-topic question was answered
+from whatever passages ranked highest (R6-NEW-l). On a 42-file course, the
+cross-encoder's best score for 11 off-topic questions topped out at -8.8,
+with most below -9.5. Real questions scored -5.3 or above. The tutor now
+refuses below -7.0.
+
+Two measurements decided the shape. First, the floor cannot be per passage:
+on "make flashcards about the X reading", the X passages scored -9.3 while
+an unrelated passage scored -5.3. So the floor decides whether to answer,
+and selection is unchanged once one passage clears it. Second, the reranker
+scored chat follow-ups against the raw question. "What about the second
+one?" topped out at -8.1 and would have been refused; scored against the
+search text (the follow-up joined with the earlier question), it reached
++4.7. Ranking now uses the search text too, which also improves passage
+order for follow-ups and task requests.
+
+The encoder judges whether a passage answers a question, so "summarize the
+Week 4 readings" scores as low as an off-topic question (-9). A named week
+or label skips the gate: the address says the question is about the course.
+A named kind alone ("what did the readings say about the Ottoman tax
+system?") does not, since it is too common in off-topic questions.
+
+Two near-domain questions ("causes of World War I", "Brexit negotiations",
+both -5.6) still get answered. Catching them needs a floor within 0.4 of a
+real logistics question (-5.0). Wrongly refusing a real question costs more
+than answering a near miss, and the answer prompt can still say the material
+does not cover it. A question on the course's topic whose answer is simply
+missing (a late-work policy the syllabus never states) is beyond any
+relevance gate. The answer cache key includes the retrieval config version,
+which is now 6, so answers cached before the gate are not replayed.
+
+## 2026-11-12 — An author named in a question is an address
+
+"Make flashcards about the Fraga reading" searched every reading for the
+words "Fraga reading". It got 9% of its passages from Fraga, and the right
+passages scored too low for the reranker to rank them first. A reading's
+filename already starts with its author ("Fraga_2018.pdf"), and the
+syllabus matcher already knew how to compare a surname with a filename as a
+whole run of name words. So an author is now routed like a week or a kind:
+it narrows within them and fails open.
+
+The hard part is deciding what counts as a mention. Any capitalized word
+would route "what did Cesar Chavez do?" to a reading by an author named
+Chavez, and that reading would hide every other source on the topic. A name
+therefore counts only where an author's name goes: before a work or a verb
+of saying ("the Fraga reading", "Torres argues"), as a possessive, or after
+"by", "from", "according to" or "does". After that, the filename lookup does
+the real filtering: "cesar" or "policy" can be mentioned and still narrow
+nothing. A question that also reaches past the named author ("compared with
+the other readings", "and the lecture") is not narrowed at all.
+
+Narrowing to the right reading exposed the gate's blind spot again: task
+wording scored -9.3 against Fraga's own passages, and the gate refused. A
+resolved author is evidence the question is about the course, as a named week
+is, so it skips the gate. The fact comes from the route trace
+(`addressed_by_route`), because only retrieval knows whether a name matched
+a file.
+
+On the course export, five author-named requests went from a low
+share of the right reading (0.00 to 0.32) to 1.00 each, and the two Fraga questions went
+from 0.49 to 0.83. Off-topic refusals were unchanged at 9 of 11.
+
+## 2026-11-12 — The embedding-only quota hid the best passage
+
+"How large was the U.S. unauthorized immigrant population in 2023?" reached
+the right report but not the pages marked as its answer. Part of the miss was
+the gold labels. The figure is stated in the body on pages 19 and 23 too, page
+19 was already in the prompt, and the report's title repeats in nearly every
+figure caption. Part of it was real. The title page ("U.S. Unauthorized
+Immigrant Population Reached a Record 14 Million in 2023") scored 9.70 with the
+cross-encoder, higher than any passage that reached the prompt (9.41), and it
+never reached the reranker.
+
+The keyword seam ranked it 29th. With BM25, a 196-character page that says each
+word once loses to long passages that repeat "unauthorized immigrant
+population". The embedding seam ranked it 5th, so it arrived as an
+embedding-only hit, the fourth one, and `embedding_only_quota = 3` cut it.
+
+The quota predates the cross-encoder. It kept weak semantic neighbors from
+taking prompt slots when fused order went straight to the prompt. Now fusion
+picks 30 candidates for the reranker and the reranker picks 12, so fusion's
+job is recall. On the course's 32 eval questions, a quota of 6 fixed this miss
+with no regressions, and 10 added nothing more. The page-5 lead also states
+the figure but scores only 4.5, because its two-column layout was extracted as
+interleaved fragments ("all-t ime h ig h"). That is an extraction problem, not
+a ranking one.
+
+## 2026-11-12 — A chart is not a table, and layout text can break words
+
+The page-5 lead of a report ("reached an all-time high of 14 million in 2023")
+scored 4.5 against the question it answers, because it was stored as "all-t
+ime h ig h" woven into chart numbers. The chart's data table (three rows like
+"2023 8.0 6.0 14.0") made the table detector choose pypdf's layout text for
+the whole page. Layout mode places glyphs by position, so a kerned font splits
+words, and a prose column beside a chart is interleaved with it line by line.
+Plain pypdf and pdfium both read the page cleanly.
+
+The table decision is per page, but the damage is measurable. A real table's
+layout words are the plain text's words with different spacing; damaged
+layout text is full of fragments the plain text never contains. Across the 42
+course PDFs, all 9 damaged pages were in that report, with 4-16% foreign
+words, and all 13 real table pages scored 0.00-0.02, including the migration
+table one eval question depends on. Layout text is now rejected above 3%
+foreign words (and at least 5). After re-extraction, the lead scored 9.0, and
+the eval was unchanged.
+
+The extraction version was not bumped. A bump marks every source in every
+course stale, and the Sources panel then replaces each source's actions menu
+with a Reindex button, for a change that affects a few chart pages. New
+uploads get the fix, and an existing file can be re-extracted from its menu
+("Re-extract and reindex…").
+
+## 2026-11-14 — Assessments are derived like weeks, but are entities
+
+The syllabus already said what the course is graded on ("First Examination
+20% (Sep 30)", and later "September 30: FIRST EXAMINATION"), but nothing stored
+it. Assessments (migration 026) are the foundation for deadlines, study plans
+and a Canvas sync: Canvas becomes one more origin for the same rows.
+
+Weeks are attributes of a source, so each origin is a separate row and
+precedence picks one. An assessment is an entity, so it needs an identity
+that survives re-extraction. Chunk IDs change on reindex, so a derived row
+is keyed by its normalized title instead ("First Examination", "FIRST
+EXAMINATION" and "Exam 1" are all "exam first"). Its fields split in two:
+the definition (title, kind, date, time, weight) follows the syllabus until
+the student edits it; progress (grade, done) is always the student's and
+never stops a rescheduled exam from updating. A dismissed row is a
+tombstone, so the next refresh does not add it back.
+
+Two failure points were found while building it. First, the subset match
+that lets "Final" find "Final Examination" also folded "First response paper
+due" into the "Response Papers" category and gave the whole category that
+date. A dated line that adds an ordinal is one instance of a recurring
+category, so it stays its own (unweighted) row. Second, an import queues
+every file, and the refresh runs after each one finishes. When a reading
+finished before the syllabus, the refresh found no syllabus and deleted the
+imported rows, grades included. A refresh now never deletes a row that
+carries the student's progress.
+
+On the course export, the syllabus gives exactly four assessments (three
+exams and attendance), weights summing to 100, the final at 11:30 on
+December 14, each with its page. The letter-grade scale and the "No Class"
+lines are ignored. An instance of a category ("First response paper") does
+not yet take a share of the category's weight; that needs the instance count
+the syllabus rarely states.
+
+## 2026-11-14 — Canvas sync is a third origin, read only
+
+Canvas is the student's richest source of course structure: files, module
+weeks, the syllabus page and a gradebook with due dates and weights. The sync
+writes into structures that already existed (sources, `source_weeks`,
+assessments) as one more origin, so the Sources panel, the week filters, the
+Assessments tab, the upcoming list and the archive needed no Canvas-specific
+code beyond labels.
+
+Three decisions carry the design. First, read-only lives in the client, not
+in the token: a Canvas personal access token can do anything its user can,
+so the client has only GET, and the tests fail on any other method. The
+token goes only to the Canvas host; a file download's redirect to a CDN is
+followed by hand without it. Second, the gradebook outranks the syllabus.
+Matching runs both ways: an assignment adopts the syllabus row it names (by
+the same normalized key and near-match rule the syllabus reader uses, so
+"First Examination" and "Exam 1" meet), and a syllabus line covered by an
+assignment or an assignment group is no longer derived. Without the group
+rule, "Lecture Attendance 20%" from the syllabus and 28 roll-call
+assignments from Canvas would both count, and the weights would sum to 120.
+Third, grades get an owner (`grade_origin`). Progress was the student's
+alone, but Canvas grades are authoritative and change on regrade; a sync
+updates only grades Canvas entered, so a grade the student typed (an exam
+handed back in class) is never overwritten.
+
+Incremental sync is a version per item (`canvas_items`). A deletion is
+recorded by the foreign key itself: deleting a source sets its item's
+`source_id` to NULL, which the next sync reads as "removed on purpose". A
+changed file replaces its source instead of adding a second one, because two
+near-identical slide decks would crowd the same retrieval context.
+
+Not yet: announcements, discussions, quiz questions, the calendar feed,
+scheduled syncs, and an import from a Canvas course export (.imscc) for
+schools that block personal tokens. The sync was tested against a fake
+Canvas with Canvas's response shapes; it has not run against a real Canvas
+site.
+
+## 2026-11-14 — Canvas without tokens: sign in through a window
+
+Some schools turn off personal access tokens, which left the sync with no
+way in. Canvas's own pages call the same REST API with the browser session,
+so the session is a second credential for the same client rather than a
+second integration: no HTML scraping, and every tested rule of the sync
+(matching, weights, tombstones, grade ownership) still applies.
+
+The desktop shell opens the school's Canvas in its own window and reads the
+cookies after the student signs in. The window shows a remote site, so it
+gets nothing of Stacks: no capability names its label, and its WebView2
+profile is separate from the library window's. The profile persists, so
+signing in again after a session ends is often one click while the school's
+SSO session lasts. Two Canvas behaviors needed handling: JSON answered to a
+session starts with `while(1);`, and an ended session answers 401 with status
+`unauthenticated` and no WWW-Authenticate header (which the token path used
+to tell a bad credential from a hidden page). Both are tested against the
+fake Canvas and were mutation-checked.
+
+Not verified: a real school's sign-in in the window (SSO redirects, two
+factor, which cookies the school's Canvas sets) and how long its sessions
+last.
+
+## 2026-11-14 — Free what sits idle
+
+Measured on an 8-core Windows laptop, empty library, no model running.
+Before: the backend committed 309 MB private memory with 21 threads and
+spent 219 ms of CPU a minute idle. After: 75 MB, 13 threads, and 0–140 ms across three runs.
+Load on the machine made startup times too noisy to compare.
+
+- **OpenBLAS.** Importing numpy committed 230 MB: OpenBLAS reserves about
+  32 MB for each thread it may use. With one thread it commits 10 MB, and
+  query embedding was no slower (numpy only scores vectors; the encoders use
+  ONNX Runtime's pool).
+- **Encoders.** The embedder adds about 470 MB once loaded and the reranker
+  about 250 MB. They stayed loaded for the rest of the session. ONNX
+  Runtime's CPU arena keeps the peak working buffers: two 3,000-token inputs
+  left 3.9 GB committed. With the arena off, memory returned to the model's
+  500 MB, but 512-token windows embedded about 25% slower, so the arena stays
+  on and the idle release returns that memory instead (300 s, in-use
+  counted).
+- **llama-server.** `--sleep-idle-seconds 600` took a 1B model's server from
+  1,213 MB to 22 MB while idle. `/health` answered without waking it, and the
+  first reply after waking took about 1.5 s longer. `--cache-ram` defaults to
+  8 GiB of saved prompts; it is capped at 1 GiB.
+- **Packaging.** The frozen backend bundled scipy (67 MB, unused since
+  clustering left), mypy and onnxruntime's conversion tools. With them
+  excluded it went from 241 MB to 160 MB. The slimmed build started and
+  indexed a file with the real encoder.
+- **Frontend.** The course page loaded tiptap, ProseMirror and highlight.js
+  for documents and code it may never open. The document editor and
+  highlight.js now load on first use: the course page's JavaScript went from
+  1,321 KB to 694 KB, and the artifact page's from 1,184 KB to 555 KB.
+- **Smaller.** pypdf (9 MB) loads only when an Office PDF fails to read, not
+  at startup. The ingestion worker's fallback poll went from 5 s to 30 s,
+  since uploads wake it directly. backend.log rotates at 2 MB, and
+  llama-server.log moves aside past 4 MB.
+
+Not changed: the encoder's precision (INT8 lost top hits, 2026-11-10) and
+the in-memory course vector matrix (a cache would trade memory for search
+latency).
+
+
+## 2026-11-14 — Indexing and search speed
+
+Measured on an Intel Core Ultra 7 258V (4 performance + 4 efficiency
+cores, no hyperthreading) with an invented 28-file ecology course and, for
+counts only, a real 42-PDF course export.
+
+- **Power throttling.** On battery, Windows ran the backend, a windowless
+  background process, in EcoQoS: the embedder got 0.8 cores and 96
+  tokens/s. Opted out it used 3.8 cores and 966–1,031 tokens/s, with less
+  CPU time in total (17 s against 38 s for the same passages). On AC power
+  the two were the same. `common/power.py` opts out only while an encoder
+  call or an indexing run is in progress, and not under Battery Saver.
+- **Threads.** With throttling off, 4 encoder threads embedded at 1,190
+  tokens/s for 14 s of CPU, 7 threads at 1,125 for 24 s, and 8 at 855 (each
+  step waits for the slowest core). Encoders now use half the logical
+  cores. llama-server generated 40% faster with 4 threads than 7 (48 against
+  35 tokens/s, 1B model), while prompt reading was 10% faster with 7, so
+  `--threads` and `--threads-batch` are now set separately.
+- **Boundaries.** Segmentation encoded both sides of every candidate
+  boundary before merging. A score only matters when the two sides fit
+  together under the token target, so it is now computed when the merge
+  loop asks for it. On ordinary files this changed nothing: a block that
+  merges with neither neighbor became its own window and reused its vector,
+  and the encoder saw the same 274 texts (83,843 tokens) for six real PDFs
+  before and after. The old reuse cache was skipped once one call passed 512
+  vectors, though, so a long document went through the encoder twice: an
+  invented 600-paragraph textbook went from 390k tokens to 195k. Passages
+  were identical on all 18 invented and 41 real documents; 48 real
+  boundaries that size alone forced are now labeled "structure" rather than
+  "semantic", a label nothing reads.
+- **Reranker.** Search spent 47 ms retrieving and 1.5 s reranking about 30
+  passages. Batches of 4 instead of 16 scored them 20% faster with identical
+  scores, since a large batch pads short pairs to its longest one.
+- **End to end.** Plugged in, six real PDFs indexed in 132 s and 143 s with
+  the new settings against 132 s and 117 s before, alternating runs, with
+  30% less CPU time (386–394 s against 535–583 s). The thread change trades
+  that: on AC power 7 threads finish about 10% sooner for 60% more CPU. On
+  battery, where the throttling fix applies, not measured end to end.
+
+Not changed: PDF extraction. pypdf reads a page in about 40 ms and pdfium
+in 3 ms, small next to encoding. A run that seemed to show one page taking
+174 s was the laptop in Modern Standby (System log, Kernel-Power 506/507).
+Upload takes about 120 ms, mostly importing pypdf for the first PDF.
+
+## 2026-11-14 — Encoders on the GPU
+
+Measured on an Intel Arc 140V (integrated, shared memory) with invented
+text, plugged in. The Windows build now uses `onnxruntime-windowsml` (the same
+ONNX Runtime 1.30, plus DirectML); macOS and Linux keep `onnxruntime`.
+
+| | CPU | DirectML |
+|---|---|---|
+| Embedder, 32 passages | 1,076 tok/s, 36.6 s CPU | 3,536 tok/s, 2.7 s CPU |
+| Reranker, 29 passages | 1,238 ms | 408–472 ms |
+| One query | 22 ms | about 130 ms |
+| Nine invented files indexed | 60.9 s, 178 s CPU | 30.7 s, 27.5 s CPU |
+| Search (query, retrieval, rerank) | 1,198 ms | 397–742 ms |
+
+- **Gelu.** DirectML does not implement ONNX's opset-20 `Gelu`. ONNX Runtime
+  ran it on the CPU in all 22 layers, copying activations off the GPU and
+  back: 12 s of CPU for 3 s of embedding. Rewritten as erf (identical CPU
+  output, max difference 0.0), every heavy node runs on the GPU. The
+  reranker already uses `Erf`.
+- **Output.** DirectML vectors matched the CPU's to 1e-6 (cosine 1 − 1.2e-7)
+  and reranker logits to 5e-6, so vectors indexed on either device stay
+  comparable.
+- **Memory.** About 0.4 GB more private memory with the encoders loaded, and
+  a 1.3 GB peak working set while indexing against 0.8 GB on the CPU, since
+  an integrated GPU allocates from system RAM. The idle release frees it.
+- **Packaging.** The frozen backend went from 160 MB to 189 MB (DirectML.dll).
+  It started in 1.4 s and indexed a file in 7.2 s with the embedder on the
+  GPU. ONNX Runtime prints "Init provider bridge failed" once at import: the
+  Windows ML build has no shared-provider library, which only vendor plugin
+  providers use.
+- **Rejected.** OpenVINO on the same GPU reranked in 102 ms but held 9.3 GB,
+  computed in reduced precision (cosine 0.99999), needs a 248 MB runtime
+  that pulls in a telemetry package, and loaded only with an exactly
+  matching OpenVINO release. The NPU compiled and then failed on varying
+  input lengths. `onnxruntime-directml` stops at 1.24.
+
+Not verified: NVIDIA and AMD hardware (the selection order and fallbacks are
+tested with fakes), CUDA and ROCm builds, battery use on the GPU, and which
+Windows versions Windows ML supports.
+
+## 2026-11-14 — Collaborative Web Browser (Stacks Browser)
+
+Integrated a collaborative web browser combining human-driven study browsing
+and bounded agentic computer-use into each course workspace:
+
+- **Tauri Secondary Window & DOM Harness (`src-tauri/src/browser.rs`, `src-tauri/src/lib.rs`)**:
+  Opens a `stacks-browser` `WebviewWindow` isolated in its own data directory
+  and excluded from `capabilities/*.json` so remote origins never gain Tauri IPC
+  access. Injects `HARNESS_JS` with a closed Shadow DOM collaboration badge and
+  human-takeover listeners (`pointerdown`, `keydown`, `wheel`, `scroll`) alongside
+  element targeting (`[data-stacks-id]`) for `click`, `type`, `scroll`, `highlight`,
+  and mode status updates. Implemented `js_string_literal` and URL checks in pure
+  Rust stdlib without modifying `Cargo.toml` or `Cargo.lock`.
+- **Backend Browser API (`src/backend/browser/service.py`, `src/backend/api/browser.py`)**:
+  Implemented `/api/courses/{course_id}/browser/{inspect,clip,connect-work,step}`
+  with public-IP/DNS SSRF checks (`normalize_browser_url`), HTML-to-Markdown +
+  numbered element parsing (`parse_browser_html`), source clipping
+  (`clip_to_sources`), live `WorkSession` linking (`origin="browser"`,
+  `external_id=url`), and single-step planning backed by `[prompt.browser_agent]`
+  (`configs/prompts.toml` v50, `grounded_prompt`, `tutor_answer` task). Deterministic
+  guardrails hand off on human takeover or login forms and refuse graded goals or
+  graded submit controls.
+- **Course Browser UI & Companion (`BrowserPanel.svelte`, `WorkCompanion.svelte`, `courses/[id]/+page.svelte`)**:
+  Added the `Browser` tab with address bar, WebView window controls, Clip to
+  Sources, Connect to Companion, readable split view, and collaborative goal
+  Step / Auto / Take Over controls, plus pure helpers in `browser.ts` (`browser.test.ts`).
+
+## 2026-11-15 — The study assistant
+
+An assistant page that works across every course, with tools, memory and a
+hand-off to each course's tutor (docs/system.md §17).
+
+Tried on the dev data with the local MiniCPM5 2B:
+
+| Request | Before routing | After |
+| --- | --- | --- |
+| "Make me a study plan for this week" | asked which course (1 call, 837 tokens) | day-by-day plan from `plan` (1 call, ~1.1k tokens) |
+| "In Intro to Ecology, what is a trophic level?" | asked permission to search (1 call, 972 tokens) | routed to the course tutor; no assistant call |
+| "Please remember that I learn best from worked examples" | said "I'll remember" and saved nothing | note saved and shown under the reply |
+
+Also found while building it:
+
+- The first `plan` scoring let a 30% exam take every day before a 5% quiz.
+  Anything due tomorrow that has had no day now gets that day.
+- With a single course, a general note was filed under that course. A note is
+  now scoped only when the course is named.
+- The Assistant page overflowed at phone width (implicit grid column).
+- The course chat stream kept sending heartbeats forever if its worker ended
+  without a final event. Both chat streams now share `api/streaming.py`,
+  which closes once the worker is done.
+- `(app)/+layout.svelte` keyed the page twice on its address.
+
+Not measured: larger models (the loop is written for them but was only run on
+the 2B), cloud endpoints' handling of the strict schema (a rejection falls
+back to prompt-only JSON), and multi-course routing on real course names.
+
+## 2026-11-15 — Optimization round: measured, not guessed
+
+Method: an invented 30-file course (4,000 words each, 474 passages, 2,751
+similarity edges) indexed through the real worker, then each hot path timed
+and its working set and committed memory sampled every 50 ms. Intel Core
+Ultra laptop, 8 logical cores; times are noisy (turbo, other work), memory is
+not.
+
+| Path | Measured | Verdict |
+|---|---|---|
+| Indexing one 4,000-word file | 10 s, 41 encoder runs of ~230 ms | compute-bound; segmentation embeds 0.96× the document's tokens, so nothing is encoded twice |
+| Embedder on CPU, after 96 passages | 787 MB, 767 MB committed | **arena never shrinks** → fixed |
+| Embedder on DirectML | 1.2 GB loaded, 1.7 GB after use | its own allocator; bucketing lengths to 64 saved 100 MB but doubled the time, so not taken |
+| Connection open + first query | ~3–5 ms (schema parse, 157 objects) | requests open 1–3; a pool would save ~10 ms per request and risks a stale snapshot from a live cursor, so not taken |
+| Graph view / edge rebuild | 45 ms / 250 ms | fine at this size |
+| `GET /conversations` first call | 3.8 s under TestClient | the intended encoder preload in a background task; the real server replies first |
+
+Changes:
+
+- **Encoder memory.** `enable_cpu_mem_arena = False` for every session: 260 MB
+  less after a batch run, same speed. On machines with ≤ 8 GB RAM
+  (`lean_at_or_below_ram_gb`), CPU sessions also skip weight prepacking: the
+  weights stay mapped from the model file, committed memory falls from
+  ~500 MB to ~80 MB, and Windows can drop those pages instead of paging them
+  out. Cost ≈ 20% slower embedding. Vectors match the default to 1.5e-7, and
+  the embedding fingerprint does not include either setting, so nothing
+  reindexes.
+- **Async routes that blocked the loop.** The companion's file and screenshot
+  uploads are `async` and called `require_course`, `get_work` and
+  `connect_document` inline. Waiting on SQLite's writer lock (held by
+  indexing, up to the 30 s busy timeout) froze every request, chat stream
+  heartbeats included. They now run in the thread pool.
+- **Source outline.** It fetched the passage graph when a source page opened,
+  even collapsed, and its template filtered every edge per passage and every
+  node per container (passages × edges). Now it loads on first open and
+  indexes nodes and edges once. The backend filters similarity edges to the
+  selected sources in SQL (it read every course edge and discarded most), and
+  reads only the first 1,000 characters of each passage for its label.
+- **Source polling** skips its database read while the window is hidden.
+
+Not done: the encoder itself (granite-r2, fp32, 600 MB) is the dominant cost
+of indexing. An int8 export would be ~4× smaller and roughly 2–3× faster on
+CPU but changes the vectors (a reindex) and needs the retrieval eval rerun;
+it also means downloading a new model file. Segmentation's one-or-two-text
+encoder calls waste the GPU's batching (233 ms per call on DirectML vs
+~77 ms per text batched); look-ahead batching of boundary candidates would
+help GPU machines only.

@@ -1,0 +1,5 @@
+model = "minimax-m3.1-flash"
+aliases = ["minimax-m3.1-flash:cloud", "minimax/minimax-m3.1-flash"]
+max_output_tokens = 4096
+output_token_limit = 4096
+allow_local_fallback = false

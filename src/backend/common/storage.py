@@ -12,6 +12,7 @@ Security invariants:
 
 from __future__ import annotations
 
+import errno
 import gzip
 import hashlib
 import logging
@@ -19,10 +20,10 @@ import shutil
 import tempfile
 import zlib
 from collections.abc import Generator
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from io import BytesIO
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, cast
 from uuid import UUID
 
 from src.backend.common.config import get_settings
@@ -214,6 +215,13 @@ def write_stored(course_id: UUID, source_id: UUID, data: bytes) -> Path:
 
 def write_stored_from_temp(course_id: UUID, source_id: UUID, temp_path: Path) -> Path:
     path = source_disk_path(course_id, source_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        temp_path.replace(path)
+        return path
+    except OSError as error:
+        if error.errno != errno.EXDEV and getattr(error, "winerror", None) != 17:
+            raise
     with temp_path.open("rb") as source:
         _atomic_write(path, source)
     discard_temp(temp_path)
@@ -357,6 +365,37 @@ def read_stored(
             max_decompressed_bytes=max_decompressed_bytes,
         )
     )
+
+
+@contextmanager
+def open_stored(
+    course_id: UUID,
+    source_id: UUID,
+    stored_encoding: str | None,
+    *,
+    max_decompressed_bytes: int,
+) -> Generator[BinaryIO, None, None]:
+    """Open a seekable source for parsers that don't need an in-memory copy."""
+    if stored_encoding != "gzip":
+        with source_disk_path(course_id, source_id).open("rb") as stream:
+            size = stream.seek(0, 2)
+            if size > max_decompressed_bytes:
+                raise DecompressionLimitExceededError(
+                    source_id, max_decompressed_bytes, size
+                )
+            stream.seek(0)
+            yield stream
+        return
+    with tempfile.TemporaryFile(mode="w+b") as stream:
+        for block in iter_stored(
+            course_id,
+            source_id,
+            stored_encoding,
+            max_decompressed_bytes=max_decompressed_bytes,
+        ):
+            stream.write(block)
+        stream.seek(0)
+        yield cast(BinaryIO, stream)
 
 
 def sanitize_display_name(name: str) -> str:

@@ -163,7 +163,9 @@ async def connect_file(
     expected_revision: Annotated[int, Form(ge=0)],
     file: Annotated[UploadFile, File()],
 ) -> WorkSession:
-    require_course(course_id)
+    # Database work goes to the thread pool: an async route that waits on
+    # SQLite's write lock (held by indexing) would freeze every request.
+    await run_in_threadpool(require_course, course_id)
     data = await file.read(load_companion_policy().max_upload_bytes + 1)
     try:
         document = await run_in_threadpool(
@@ -181,7 +183,8 @@ async def connect_file(
         ) from err
     finally:
         await file.close()
-    return connect_document(
+    return await run_in_threadpool(
+        connect_document,
         course_id,
         session_id,
         DocumentUpdate(**document.model_dump(), expected_revision=expected_revision),
@@ -234,7 +237,7 @@ async def connect_screenshot(
     expected_revision: Annotated[int, Form(ge=0)],
     file: Annotated[UploadFile, File()],
 ) -> WorkSession:
-    current = get_work(course_id, session_id)
+    current = await run_in_threadpool(get_work, course_id, session_id)
     if current.revision != expected_revision:
         await file.close()
         raise HTTPException(
@@ -253,7 +256,8 @@ async def connect_screenshot(
         raise HTTPException(422, str(err)) from err
     finally:
         await file.close()
-    return connect_document(
+    return await run_in_threadpool(
+        connect_document,
         course_id,
         session_id,
         DocumentUpdate(**document.model_dump(), expected_revision=expected_revision),

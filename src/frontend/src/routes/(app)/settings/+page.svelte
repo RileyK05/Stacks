@@ -14,6 +14,8 @@
   import DefaultModelsCard from '$lib/components/settings/DefaultModelsCard.svelte';
   import OfficeCard from '$lib/components/settings/OfficeCard.svelte';
   import BackupsCard from '$lib/components/settings/BackupsCard.svelte';
+  import CanvasCard from '$lib/components/settings/CanvasCard.svelte';
+  import EncodersCard from '$lib/components/settings/EncodersCard.svelte';
   import { toast } from '$lib/stores/toast.svelte';
   import { formatBytes } from '$lib/utils/format';
 
@@ -123,6 +125,8 @@
 
     <LocalModelCard onchange={() => void refreshModels()} />
 
+    <EncodersCard />
+
     <ConnectionsCard presets={overview.presets} connections={overview.connections} onchanged={refreshModels} />
 
     {#if usage}
@@ -212,6 +216,7 @@
       </Card>
     {/if}
 
+    <CanvasCard />
     <OfficeCard />
     <BackupsCard />
 

@@ -13,6 +13,7 @@ from src.backend.graph.vectors import load_course_vectors
 from src.backend.rag.config import PassagePolicy, load_policy
 
 _FILE = "graph"
+MAX_SCORE_BLOCK_BYTES = 8 * 1024 * 1024
 
 
 def _similarity_pairs(
@@ -28,9 +29,14 @@ def _similarity_pairs(
 
     Return canonical unordered pairs without self-pairs or duplicates.
     """
+    total = matrix.shape[0]
+    if neighbors <= 0 or total == 0:
+        return []
     seen: set[tuple[UUID, UUID]] = set()
     pairs: list[tuple[UUID, UUID, float]] = []
-    total = matrix.shape[0]
+    block_rows = min(
+        block_rows, max(1, MAX_SCORE_BLOCK_BYTES // (total * matrix.itemsize))
+    )
     positions = positions if positions is not None else list(range(total))
     for start in range(0, len(positions), block_rows):
         batch = positions[start : start + block_rows]
@@ -39,15 +45,17 @@ def _similarity_pairs(
         for offset in range(block.shape[0]):
             i = batch[offset]
             row = scores[offset]
-            ordered_hits = np.argsort(-row, kind="stable")
-            hits = [j for j in ordered_hits if j != i and row[j] >= floor][:neighbors]
+            hits = np.flatnonzero(row >= floor)
+            hits = hits[hits != i]
+            if len(hits) > neighbors:
+                values = row[hits]
+                cutoff = np.partition(values, len(hits) - neighbors)[-neighbors]
+                better = hits[values > cutoff]
+                tied = hits[values == cutoff][: neighbors - len(better)]
+                hits = np.sort(np.concatenate((better, tied)))
+            hits = hits[np.argsort(-row[hits], kind="stable")]
             for j in hits:
-                j = int(j)
-                if i == j:
-                    continue
-                a, b = (
-                    (ids[i], ids[j]) if str(ids[i]) < str(ids[j]) else (ids[j], ids[i])
-                )
+                a, b = sorted((ids[i], ids[j]))
                 key = (a, b)
                 if key in seen:
                     continue
@@ -65,7 +73,7 @@ def _insert_edges(
 ) -> int:
     conn.executemany(
         get(_FILE, "insert_graph_edge"),
-        [
+        (
             {
                 "edge_id": uuid4(),
                 "course_id": course_id,
@@ -76,7 +84,7 @@ def _insert_edges(
                 "algorithm_version": version,
             }
             for a, b, weight in pairs
-        ],
+        ),
     )
     return len(pairs)
 

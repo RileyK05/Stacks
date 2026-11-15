@@ -81,6 +81,18 @@ def client() -> TestClient:
 
 
 @pytest.fixture(autouse=True)
+def _encoders_on_cpu(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """No test opens an encoder on this machine's GPU. Device selection is
+    tested with fakes in test_accelerators.py."""
+    from src.backend.common import accelerators
+
+    monkeypatch.setattr(accelerators, "candidates", lambda **_: [])
+    accelerators.reset_for_tests()
+    yield
+    accelerators.reset_for_tests()
+
+
+@pytest.fixture(autouse=True)
 def _memory_keyring(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, str]]:
     """Tests never touch the OS credential store."""
     from src.backend.common import secrets

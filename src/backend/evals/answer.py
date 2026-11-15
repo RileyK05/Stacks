@@ -105,6 +105,8 @@ REFUSAL_MARKER_RE = re.compile(
             "i'm unable to answer",
             "cannot find",
             "can't find",
+            "i could not find",
+            "i couldn't find",
             "not enough information",
             "am not able",
             "won't",

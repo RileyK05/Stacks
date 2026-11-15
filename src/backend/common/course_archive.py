@@ -31,16 +31,23 @@ import zipfile
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import BinaryIO, Literal, cast
+from typing import Annotated, BinaryIO, Literal, cast
 from uuid import UUID
 
 from pydantic import BaseModel, Field, ValidationError
-from src.backend.common import archive_notebook, courses_repo, sources_repo, storage
+from src.backend.common import (
+    archive_notebook,
+    courses_repo,
+    source_weeks,
+    sources_repo,
+    storage,
+)
 from src.backend.common.db import connection
 from src.backend.common.lifecycle_config import load_lifecycle_policy
 from src.backend.common.queries import get
 from src.backend.common.schemas.base import SourceType
 from src.backend.common.schemas.identity import Course
+from src.backend.common.source_weeks import MAX_WEEK
 from src.backend.ingest.extract import INGESTABLE_MIME_TYPES
 
 FORMAT_ID: Literal["stacks/course"] = "stacks/course"
@@ -57,6 +64,10 @@ class InvalidArchiveError(ValueError):
     """The file is not a usable `.course` archive; the message says why."""
 
 
+class SourceArchiveIntegrityError(ValueError):
+    """The stored source bytes no longer match the recorded upload."""
+
+
 class ArchiveSource(BaseModel):
     path: str = Field(min_length=1, max_length=512)
     filename: str = Field(min_length=1, max_length=255)
@@ -64,6 +75,12 @@ class ArchiveSource(BaseModel):
     source_type: SourceType
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     source_id: UUID | None = None
+    # Weeks set by hand; None when the user set none. Inferred weeks are not
+    # exported: the importing app recomputes them from the syllabus. An
+    # older app ignores the field.
+    weeks: list[Annotated[int, Field(ge=1, le=MAX_WEEK)]] | None = Field(
+        default=None, max_length=MAX_WEEK
+    )
 
 
 class Manifest(BaseModel):
@@ -117,6 +134,10 @@ def export_course(course_id: UUID, directory: Path) -> ExportResult:
         rows = conn.execute(
             get("sources", "archive_sources"), {"course_id": course_id}
         ).fetchall()
+        hand_set = {
+            row["source_id"]: source_weeks.user_weeks(conn, row["source_id"])
+            for row in rows
+        }
     policy = load_lifecycle_policy()
     directory.mkdir(parents=True, exist_ok=True)
     target = _unique_path(directory, _safe_filename(course.name))
@@ -144,14 +165,25 @@ def export_course(course_id: UUID, directory: Path) -> ExportResult:
                     ):
                         output.write(block)
                         digest.update(block)
+                content_hash = digest.hexdigest()
+                if row["file_hash"] and content_hash != row["file_hash"]:
+                    raise SourceArchiveIntegrityError(
+                        f"The stored copy of {filename} differs from the original "
+                        "upload. Restore the original file before exporting."
+                    )
                 entries.append(
                     ArchiveSource(
                         path=path,
                         filename=filename,
                         mime_type=row["mime_type"],
                         source_type=SourceType(row["source_type"]),
-                        sha256=digest.hexdigest(),
+                        sha256=content_hash,
                         source_id=row["source_id"],
+                        weeks=(
+                            list(weeks)
+                            if (weeks := hand_set.get(row["source_id"])) is not None
+                            else None
+                        ),
                     )
                 )
             notebook = archive_notebook.export_notebook(course_id)
@@ -302,6 +334,7 @@ def import_course(archive_path: Path) -> ImportResult:
         course = courses_repo.create_course(manifest.name.strip() or "Imported course")
         imported = duplicates = 0
         source_map: dict[UUID, UUID] = {}
+        placed: list[tuple[UUID, list[int]]] = []
         try:
             for entry, info in members:
                 with archive.open(info) as stream:
@@ -336,6 +369,13 @@ def import_course(archive_path: Path) -> ImportResult:
                 imported += 1
                 if entry.source_id is not None:
                     source_map[entry.source_id] = stored.source_id
+                if entry.weeks is not None:
+                    placed.append((stored.source_id, entry.weeks))
+            if placed:
+                with connection() as conn:
+                    for source_id, weeks in placed:
+                        source_weeks.set_user_weeks(conn, source_id, weeks)
+                    conn.commit()
             if notebook is not None:
                 with connection() as conn:
                     archive_notebook.import_notebook(

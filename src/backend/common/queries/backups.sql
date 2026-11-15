@@ -52,6 +52,9 @@ DELETE FROM retrieval_traces;
 -- name: delete_chunk_embeddings
 DELETE FROM chunk_embeddings;
 
+-- name: delete_ocr_checkpoints
+DELETE FROM ocr_checkpoints;
+
 -- name: delete_practice_assessments
 DELETE FROM practice_assessments;
 

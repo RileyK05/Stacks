@@ -23,7 +23,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from src.backend.api import (
     artifacts,
+    assessments,
+    assistant,
     backups,
+    browser,
+    canvas,
     companion,
     conversations,
     courses,
@@ -39,7 +43,7 @@ from src.backend.api import (
 )
 from src.backend.api.deps import require_app_token
 from src.backend.common import backups as backup_service
-from src.backend.common import maintenance
+from src.backend.common import maintenance, provider
 from src.backend.common.body_limits import install_body_limits
 from src.backend.common.config import get_settings
 from src.backend.common.migrate import migrate
@@ -92,8 +96,11 @@ def create_api() -> FastAPI:
 
     api.include_router(courses.router)
     api.include_router(sources.router)
+    api.include_router(assessments.router)
+    api.include_router(canvas.router)
     api.include_router(tutor.router)
     api.include_router(conversations.router)
+    api.include_router(assistant.router)
     api.include_router(artifacts.router)
     api.include_router(companion.router)
     api.include_router(settings.router)
@@ -104,6 +111,7 @@ def create_api() -> FastAPI:
     api.include_router(graph.router)
     api.include_router(mind_maps.router)
     api.include_router(office_setup.router)
+    api.include_router(browser.router)
 
     @api.get("/health")
     def health() -> dict[str, str]:
@@ -128,6 +136,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         asyncio.create_task(backup_service.run_forever(stop)),
         asyncio.create_task(ingestion_worker.run_forever(stop)),
         asyncio.create_task(supervisor.run_forever(stop)),
+        asyncio.create_task(provider.release_encoders_forever(stop)),
     ]
     for task in tasks:
         task.add_done_callback(_report_service_failure)

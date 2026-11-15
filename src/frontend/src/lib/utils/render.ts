@@ -1,6 +1,6 @@
-import DOMPurify from 'dompurify';
 import { marked } from 'marked';
 import markedKatex from 'marked-katex-extension';
+import { sanitizeHtml } from './sanitize';
 
 // Standard mode only treats `$...$` as math when the closing dollar is
 // followed by space or punctuation. Currency is escaped as well, because
@@ -16,12 +16,6 @@ function escapeCurrency(markdown: string): string {
     )
     .join('');
 }
-
-const SANITIZE_OPTIONS: Parameters<typeof DOMPurify.sanitize>[1] = {
-  USE_PROFILES: { html: true, mathMl: true, svg: true },
-  ADD_TAGS: ['semantics', 'annotation'],
-  ADD_ATTR: ['title']
-};
 
 export interface CitationTitle {
   marker?: number;
@@ -63,14 +57,10 @@ export function renderMarkdown(text: string): string {
   return marked.parse(escapeCurrency(text), { async: false });
 }
 
-export function renderRichText(text: string): string {
-  const html = renderMarkdown(text);
-  if (!html) return '';
-  return DOMPurify.sanitize(html, SANITIZE_OPTIONS);
-}
-
-/** Model-authored HTML for the workspace: sanitized only, never markdown-parsed. */
-export function sanitizeHtml(html: string): string {
-  if (!html.trim()) return '';
-  return DOMPurify.sanitize(html, SANITIZE_OPTIONS);
+export function renderRichText(text: string): string | null {
+  try {
+    return sanitizeHtml(renderMarkdown(text));
+  } catch {
+    return null;
+  }
 }

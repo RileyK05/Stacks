@@ -15,10 +15,13 @@ from datetime import datetime
 from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, status
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from src.backend.api.deps import require_course
+from src.backend.api.streaming import stream_turn
 from src.backend.api.tutor import AnswerView, answer_view
 from src.backend.common import (
+    chat_stream,
     conversations_repo,
     provider,
     providers,
@@ -28,6 +31,7 @@ from src.backend.common import (
 from src.backend.common.conversations_repo import Conversation, Message
 from src.backend.common.db import connection
 from src.backend.common.embeddings_config import load_embedding_policy
+from src.backend.retrieval import funnel
 from src.backend.retrieval.config import load_retrieval_policy
 from src.backend.student_model import research
 from src.backend.tutor import answer as tutor_answer
@@ -175,8 +179,13 @@ def _require_conversation(course_id: UUID, conversation_id: UUID) -> Conversatio
 
 
 @router.get("", response_model=list[ConversationSummaryView])
-def list_conversations(course_id: UUID) -> list[ConversationSummaryView]:
+def list_conversations(
+    course_id: UUID, background: BackgroundTasks
+) -> list[ConversationSummaryView]:
     require_course(course_id)
+    with connection() as conn:
+        if funnel.has_searchable_passages(conn, course_id, None):
+            background.add_task(provider.prepare_search_encoder)
     return [_summary_view(c) for c in conversations_repo.list_conversations(course_id)]
 
 
@@ -191,10 +200,17 @@ def create_conversation(
 
 
 @router.get("/{conversation_id}", response_model=ConversationView)
-def get_conversation(course_id: UUID, conversation_id: UUID) -> ConversationView:
+def get_conversation(
+    course_id: UUID, conversation_id: UUID, background: BackgroundTasks
+) -> ConversationView:
     conversation = _require_conversation(course_id, conversation_id)
     with connection() as conn:
         history = conversations_repo.messages(conn, conversation_id)
+        searchable = funnel.has_searchable_passages(
+            conn, course_id, conversation.source_ids
+        )
+    if searchable:
+        background.add_task(provider.prepare_search_encoder)
     return ConversationView(
         **_summary_view(conversation).model_dump(),
         messages=[_message_view(m) for m in history],
@@ -272,11 +288,6 @@ def send_message(
         else None
     )
     try:
-        # Embed before opening the connection: no database needed for it.
-        # Small talk and whole-course requests search for nothing, so they
-        # skip the embedding model (a slow first load) altogether.
-        searches = not overview and classify_intent(payload.question) is not Intent.CHAT
-        query_embedding = tutor_answer.embed_search(search) if searches else None
         with connection() as conn:
             try:
                 result = tutor_answer.answer_question(
@@ -284,7 +295,6 @@ def send_message(
                     course_id,
                     payload.question,
                     load_retrieval_policy(),
-                    query_embedding=query_embedding,
                     embedding_model=load_embedding_policy().model,
                     bigger=payload.bigger_model,
                     choice=choice,
@@ -296,6 +306,7 @@ def send_message(
                     overview=overview,
                 )
             except tutor_answer.NothingRelevantFoundError as err:
+                chat_stream.checkpoint()
                 asked, replied = conversations_repo.add_turn(
                     conn,
                     conversation_id,
@@ -305,6 +316,7 @@ def send_message(
                     payload={"no_match": True},
                 )
             else:
+                chat_stream.checkpoint()
                 view = answer_view(result, bigger=payload.bigger_model)
                 asked, replied = conversations_repo.add_turn(
                     conn,
@@ -314,6 +326,7 @@ def send_message(
                     trace_id=result.trace_id,
                     payload=view.model_dump(mode="json", exclude={"text"}),
                 )
+            chat_stream.checkpoint()
             conn.commit()
             history = conversations_repo.messages(conn, conversation_id)
             updated = conversations_repo.load(conn, course_id, conversation_id)
@@ -337,9 +350,22 @@ def send_message(
             choice,
         )
     if pending is not None:
-        background.add_task(chat.summarize, course_id, conversation_id, pending, choice)
+        background.add_task(chat.summarize_pending, course_id, conversation_id)
     return TurnView(
         conversation=_summary_view(updated),
         question=_message_view(asked),
         reply=_message_view(replied),
+    )
+
+
+@router.post("/{conversation_id}/messages/stream", response_class=StreamingResponse)
+async def stream_message(
+    course_id: UUID,
+    conversation_id: UUID,
+    payload: SendMessage,
+    background: BackgroundTasks,
+) -> StreamingResponse:
+    return stream_turn(
+        lambda: send_message(course_id, conversation_id, payload, background),
+        background,
     )

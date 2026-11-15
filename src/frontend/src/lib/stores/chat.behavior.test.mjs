@@ -74,3 +74,48 @@ test('workspace sources resolve by material order, not prose-marker order', asyn
   assert.equal(resolved[1].filename, 'Second');
   assert.deepEqual(materialSources(undefined), []);
 });
+
+test('stopping a streamed reply aborts the request and lets the student retry', async () => {
+  const conversation = { conversation_id: 'stream-chat', updated_at: '2026-11-11' };
+  const encoder = new TextEncoder();
+  const frame = (value) => encoder.encode(JSON.stringify(value) + '\n');
+  let streams = 0;
+  let requested;
+  const started = new Promise((resolve) => { requested = resolve; });
+  response = async (request) => {
+    if (!new URL(request.url).pathname.endsWith('/stream')) return jsonResponse(conversation);
+    streams += 1;
+    const body = new ReadableStream({ start(controller) {
+      controller.enqueue(frame({ event: 'phase', phase: 'generating' }));
+      if (streams === 1) {
+        controller.enqueue(frame({ event: 'preview', text: 'A preview [1].' }));
+        request.signal.addEventListener('abort', () => controller.error(request.signal.reason), { once: true });
+        requested(request.signal);
+        return;
+      }
+      controller.enqueue(frame({ event: 'done', turn: {
+        conversation, reply: { message_id: 'saved', text: 'Final response', no_match: true }
+      } }));
+      controller.close();
+    } });
+    return new Response(body, { headers: { 'content-type': 'application/x-ndjson' } });
+  };
+  const chats = new CourseChats('course-stream');
+  const sending = chats.send('What do these passages say?');
+  const signal = await started;
+  const turn = chats.turns[0];
+  for (let tries = 0; !turn.preview && tries < 20; tries++) {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  assert.equal(turn.preview, 'A preview [1].');
+  chats.stop(turn);
+  await sending;
+  assert.equal(signal.aborted, true);
+  assert.equal(turn.stopped, true);
+  assert.equal(turn.preview, '');
+  assert.equal(chats.sending, false);
+  await chats.retry(turn);
+  assert.equal(turn.answer, 'Final response');
+  assert.equal(turn.messageId, 'saved');
+  assert.equal(chats.turns.length, 1);
+});

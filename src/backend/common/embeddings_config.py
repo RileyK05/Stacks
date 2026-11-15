@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import tomllib
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel, Field
 from src.backend.common.config import PROJECT_ROOT
@@ -21,6 +22,22 @@ class EmbeddingPolicy(BaseModel):
     document_prefix: str
     batch_size: int = Field(ge=1)
     min_similarity: float
+    # Free the in-process encoders after this long without a search or an
+    # upload (provider.release_idle_encoders).
+    release_after_idle_seconds: float = Field(default=300, ge=0)
+    # On a machine with this much RAM or less, CPU encoders skip weight
+    # prepacking (encoders._options): far less committed memory, slower
+    # embedding. 0 = never.
+    lean_at_or_below_ram_gb: float = Field(default=8, ge=0)
+    # Threads per encoder session; 0 = half the logical cores
+    # (encoders.encoder_threads).
+    encoder_threads: int = Field(default=0, ge=0)
+    # Where the encoders run (common/accelerators.py): "auto" uses a GPU that
+    # has passed its check, "gpu" checks again even after a failure, "cpu"
+    # never tries one. Either GPU mode falls back to the CPU.
+    encoder_device: Literal["auto", "gpu", "cpu"] = "auto"
+    # Which GPU DirectML picks on a laptop with two.
+    gpu_preference: Literal["high_performance", "minimum_power"] = "high_performance"
 
 
 def load_embedding_policy(
@@ -34,5 +51,8 @@ def load_embedding_policy(
             **raw["model"],
             **raw["ingest"],
             **raw["query"],
+            **raw.get("memory", {}),
+            **raw.get("cpu", {}),
+            **raw.get("device", {}),
         }
     )

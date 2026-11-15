@@ -17,9 +17,11 @@
     ORDER BY source.source_id;
 
 -- name: lookup
-SELECT trace_id, answer_text, chunk_ids, model
-FROM answer_cache
-WHERE cache_key = :cache_key;
+SELECT cache.trace_id, cache.answer_text, cache.chunk_ids, cache.model,
+       trace.retrieved_chunk_ids
+FROM answer_cache AS cache
+JOIN retrieval_traces AS trace ON trace.trace_id = cache.trace_id
+WHERE cache.cache_key = :cache_key;
 
 -- name: store
 INSERT INTO answer_cache

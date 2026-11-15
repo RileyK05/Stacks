@@ -1,5 +1,6 @@
 """`.course` export/import (common/course_archive.py, api/data.py)."""
 
+import gzip
 import hashlib
 import json
 import zipfile
@@ -13,6 +14,7 @@ from src.backend.common import (
     conversations_repo,
     course_archive,
     courses_repo,
+    storage,
 )
 from src.backend.common.db import connection
 
@@ -88,6 +90,27 @@ def test_export_then_import_round_trips_the_files(client: TestClient) -> None:
             (new_id,),
         ).fetchone()["n"]
     assert queued == 2, "imported sources are re-derived by ingestion"
+
+
+def test_export_rejects_changed_stored_bytes_without_leaving_an_archive(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    course_id = _course_with_sources(client)
+    source = client.get(f"/courses/{course_id}/sources").json()[0]
+    path = storage.source_disk_path(UUID(course_id), UUID(source["source_id"]))
+    with connection() as conn:
+        encoding = conn.execute(
+            "SELECT stored_encoding FROM sources WHERE source_id=?",
+            (source["source_id"],),
+        ).fetchone()["stored_encoding"]
+    changed = b"This is a modified copy."
+    path.write_bytes(gzip.compress(changed) if encoding == "gzip" else changed)
+    export_dir = tmp_path / "exports"
+    monkeypatch.setenv("APP_EXPORT_DIR", str(export_dir))
+    response = client.post(f"/courses/{course_id}/export")
+    assert response.status_code == 409
+    assert "differs from the original upload" in response.json()["detail"]
+    assert list(export_dir.iterdir()) == []
 
 
 def test_v2_round_trips_notebook_and_citations(client: TestClient) -> None:

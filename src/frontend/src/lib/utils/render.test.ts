@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { linkCitationTitles, renderMarkdown } from './render';
+import { marked } from 'marked';
+import { linkCitationTitles, renderMarkdown, renderRichText } from './render';
 
 test('currency is text and real math still renders', () => {
   const money = renderMarkdown('Mexico got $15 million and Polk offered $100 million');
@@ -24,4 +25,11 @@ test('a cited marker names the file and page, and code is left alone', () => {
   assert.equal(html.includes('title="Week1.pdf, page 3"'), true);
   assert.equal(html.includes('[2]'), true);
   assert.equal(linked.includes('`keep [2]`'), true);
+});
+
+test('a formatter error lets the reader fall back to plain text', (t) => {
+  t.mock.method(marked, 'parse', () => {
+    throw new RangeError('formatter fixture');
+  });
+  assert.equal(renderRichText('Readable text'), null);
 });

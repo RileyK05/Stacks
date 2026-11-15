@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any, BinaryIO
 from uuid import UUID, uuid4
 
-from src.backend.common import storage
+from src.backend.common import source_weeks, storage, syllabus_sync
 from src.backend.common.db import Connection, connection
 from src.backend.common.lifecycle_config import load_lifecycle_policy
 from src.backend.common.queries import get
@@ -75,15 +75,10 @@ def upload_source(
     temp_path, file_hash, raw_size = storage.stream_to_temp(
         stream, max_bytes=load_lifecycle_policy().max_raw_upload_bytes
     )
-    if source_type is None:
-        source_type = sniff_source_type(temp_path, filename, mime_type)
     stored_temp: Path = temp_path
     source_id = uuid4()
     final_written = False
     try:
-        stored_temp, stored_encoding, stored_size = storage.compress_temp_for_storage(
-            temp_path, mime_type
-        )
         with connection() as conn:
             if (
                 conn.execute(
@@ -98,6 +93,11 @@ def upload_source(
             ).fetchone()
             if duplicate is not None:
                 raise DuplicateSourceError(duplicate["source_id"])
+            if source_type is None:
+                source_type = sniff_source_type(temp_path, filename, mime_type)
+            stored_temp, stored_encoding, stored_size = (
+                storage.compress_temp_for_storage(temp_path, mime_type)
+            )
             final_path = storage.write_stored_from_temp(
                 course_id, source_id, stored_temp
             )
@@ -152,7 +152,11 @@ def _index_stale(row: dict[str, Any], segmentation_version: str) -> bool:
     )
 
 
-def _to_source(row: dict[str, Any], segmentation_version: str) -> Source:
+def _to_source(
+    row: dict[str, Any],
+    segmentation_version: str,
+    placed: source_weeks.SourceWeeks = source_weeks.NO_WEEKS,
+) -> Source:
     return Source(
         source_id=row["source_id"],
         course_id=row["course_id"],
@@ -172,6 +176,8 @@ def _to_source(row: dict[str, Any], segmentation_version: str) -> Source:
         chunk_count=int(row.get("chunk_count") or 0),
         ingestion_stage=row.get("ingestion_stage"),
         index_stale=_index_stale(row, segmentation_version),
+        weeks=list(placed.weeks),
+        week_origin=placed.origin,
         created_at=row["created_at"],
     )
 
@@ -182,7 +188,12 @@ def list_sources(course_id: UUID) -> list[Source]:
         rows = conn.execute(
             get(_FILE, "list_sources"), {"course_id": course_id}
         ).fetchall()
-    return [_to_source(row, segmentation_version) for row in rows]
+        weeks = source_weeks.course_weeks(conn, course_id)
+    unplaced = source_weeks.NO_WEEKS
+    return [
+        _to_source(row, segmentation_version, weeks.get(row["source_id"], unplaced))
+        for row in rows
+    ]
 
 
 def get_source(course_id: UUID, source_id: UUID) -> Source | None:
@@ -191,9 +202,29 @@ def get_source(course_id: UUID, source_id: UUID) -> Source | None:
             get(_FILE, "get_source"),
             {"course_id": course_id, "source_id": source_id},
         ).fetchone()
-    if row is None:
-        return None
-    return _to_source(row, load_policy().version)
+        if row is None:
+            return None
+        placed = source_weeks.course_weeks(conn, course_id).get(
+            source_id, source_weeks.NO_WEEKS
+        )
+    return _to_source(row, load_policy().version, placed)
+
+
+def set_source_weeks(
+    course_id: UUID, source_id: UUID, weeks: list[int] | None
+) -> Source | None:
+    """Set a source's weeks by hand (None returns it to inference, [] says
+    it has no week). None when the source is not in the course."""
+    with connection() as conn:
+        row = conn.execute(
+            get(_FILE, "get_source"),
+            {"course_id": course_id, "source_id": source_id},
+        ).fetchone()
+        if row is None:
+            return None
+        source_weeks.set_user_weeks(conn, source_id, weeks)
+        conn.commit()
+    return get_source(course_id, source_id)
 
 
 def set_source_type(
@@ -216,7 +247,11 @@ def set_source_type(
             {"course_id": course_id, "source_id": source_id},
         ).fetchone()
         conn.commit()
-    return _to_source(row, load_policy().version) if row else None
+    if row is None:
+        return None
+    # A file can become, or stop being, the syllabus the outline is read from.
+    syllabus_sync.refresh_safely(course_id)
+    return get_source(course_id, source_id)
 
 
 def reindex_source(course_id: UUID, source_id: UUID) -> bool:
@@ -252,6 +287,7 @@ def delete_source(course_id: UUID, source_id: UUID) -> bool:
         conn.commit()
     if row is None:
         return False
+    syllabus_sync.refresh_safely(course_id)
     with suppress(OSError):
         storage.remove_stored(course_id, source_id)
     return True

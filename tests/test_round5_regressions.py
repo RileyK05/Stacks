@@ -245,7 +245,7 @@ def test_a_leading_snake_case_label_is_stripped_from_feedback() -> None:
         citations=[],
         open_quotes=set(),
     )
-    assert kept[0].feedback == "this sentence asserts too much."
+    assert kept[0].feedback == "This sentence asserts too much."
 
 
 # --- R5-NEW-b: passive / reordered answers and "not … until" are correct

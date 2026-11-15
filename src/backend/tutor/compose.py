@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Protocol
 
+from src.backend.common import chat_stream
 from src.backend.common import generation as generation_control
 from src.backend.common.citations import cited_numbers
 from src.backend.common.prompt_registry import (
@@ -42,7 +43,7 @@ from src.backend.common.schemas.mind_map import MindMapContent, anchor_map_evide
 from src.backend.retrieval.funnel import Candidate
 from src.backend.tutor import quotes as quote_anchors
 from src.backend.tutor.materials import DeckDraft, DocumentDraft, has_body
-from src.backend.tutor.workspace import extract_workspace_items
+from src.backend.tutor.workspace import QuizQuestion, extract_workspace_items
 
 
 class Intent(StrEnum):
@@ -521,7 +522,9 @@ class Composed:
     withheld: bool = False
 
 
-def numbered_passages(candidates: tuple[Candidate, ...]) -> str:
+def numbered_passages(
+    candidates: tuple[Candidate, ...], *, include_ids: bool = True
+) -> str:
     from src.backend.retrieval.labels import candidate_label
 
     blocks = []
@@ -539,7 +542,9 @@ def numbered_passages(candidates: tuple[Candidate, ...]) -> str:
             )
             if part
         ]
-        header = f"[{index + 1}] chunk {candidate.chunk_id}"
+        header = f"[{index + 1}]"
+        if include_ids:
+            header += f" chunk {candidate.chunk_id}"
         if where:
             header += " · " + " · ".join(where)
         if candidate.partial:
@@ -552,22 +557,91 @@ def numbered_passages(candidates: tuple[Candidate, ...]) -> str:
     return "\n\n".join(blocks)
 
 
+_EVIDENCE_LIMITATION = re.compile(
+    r"(?:I (?:could not|couldn't|cannot|can't|did not|didn't) find\b[^.!?\n]{1,240}"
+    r"\bin the (?:numbered |provided |retrieved |course )*(?:passages|sources|material)"
+    r"(?: retrieved for this question)?|"
+    r"(?:The |These )?(?:numbered |provided |retrieved |course )*"
+    r"(?:passages|sources|material) (?:do not|does not|don't|doesn't) "
+    r"(?:contain|cover|mention|provide|say)\b[^.!?;\n]{1,160})[.!]?",
+    flags=re.IGNORECASE,
+)
+
+
+def _plain_answer(
+    instruction: str,
+    material: str,
+    candidates: tuple[Candidate, ...],
+    generate: Generate,
+    intent: Intent,
+) -> Composed:
+    with chat_stream.preview_material(
+        len(candidates) if intent is Intent.ANSWER else 0
+    ):
+        text = strip_fence_echo(
+            generate("tutor_answer", grounded_prompt(instruction, material))
+        )
+        markers = cited_numbers(text)
+        if (
+            intent is Intent.ANSWER
+            and not markers
+            and not _EVIDENCE_LIMITATION.fullmatch(text)
+        ):
+            repair = instruction + "\n\n" + load_prompt("tutor_citation_retry")
+            text = strip_fence_echo(
+                generate("tutor_answer", grounded_prompt(repair, material))
+            )
+            markers = cited_numbers(text)
+    invalid = any(n < 1 or n > len(candidates) for n in markers)
+    missing = (
+        intent is Intent.ANSWER
+        and not markers
+        and not _EVIDENCE_LIMITATION.fullmatch(text)
+    )
+    if invalid:
+        text = (
+            "The answer referred to source material it was not given. "
+            "Try again. This reply was withheld."
+        )
+    elif missing:
+        text = (
+            "I couldn't verify an answer against the passages I retrieved. "
+            "Try a more focused question or select other sources."
+        )
+    return Composed(
+        text,
+        intent,
+        structured=False,
+        candidates=candidates,
+        withheld=invalid or missing,
+    )
+
+
 def numbered_material(
-    question: str, candidates: tuple[Candidate, ...], conversation: str = ""
+    question: str,
+    candidates: tuple[Candidate, ...],
+    conversation: str = "",
+    *,
+    evidence_first: bool = False,
 ) -> str:
     """Conversation context and numbered original evidence, inside the fence."""
-    evidence = numbered_passages(candidates)
-    material = f"Question: {question}\n\nCourse material:\n{evidence}"
-    if conversation:
-        return f"Conversation so far (context only):\n{conversation}\n\n{material}"
-    return material
+    evidence = "Course material:\n" + numbered_passages(
+        candidates, include_ids=not evidence_first
+    )
+    query = f"Question: {question}"
+    history = (
+        f"Conversation so far (context only):\n{conversation}" if conversation else ""
+    )
+    parts = (evidence, history, query) if evidence_first else (history, query, evidence)
+    return "\n\n".join(part for part in parts if part)
 
 
 def build_prompt(question: str, candidates: tuple[Candidate, ...]) -> str:
     """The plain-answer prompt: instruction first, then the question and
     numbered chunks fenced as data (the prompt-injection gate)."""
     return grounded_prompt(
-        load_prompt("tutor_answer"), numbered_material(question, candidates)
+        load_prompt("tutor_answer"),
+        numbered_material(question, candidates, evidence_first=True),
     )
 
 
@@ -825,6 +899,30 @@ _POSITIONAL_OPTION = re.compile(
     r"|\b(?:option|choice|answer|alternative)\s+[a-d]\b",
     re.IGNORECASE,
 )
+_ORDINAL_REF = re.compile(
+    r"\b(?:the\s+)?(first|second|third|fourth|fifth|sixth|seventh|eighth|"
+    r"last|1st|2nd|3rd|4th|5th|6th|7th|8th)\s+"
+    r"(?:option|choice|answer|alternative)\b",
+    re.IGNORECASE,
+)
+_ORDINALS = {
+    "first": 0,
+    "1st": 0,
+    "second": 1,
+    "2nd": 1,
+    "third": 2,
+    "3rd": 2,
+    "fourth": 3,
+    "4th": 3,
+    "fifth": 4,
+    "5th": 4,
+    "sixth": 5,
+    "6th": 5,
+    "seventh": 6,
+    "7th": 6,
+    "eighth": 7,
+    "8th": 7,
+}
 _GENERIC_QUIZ_PROMPT = re.compile(
     r"^(?:question about (?:the )?(?:topic|material|subject)|what is the answer)\??$",
     re.IGNORECASE,
@@ -880,7 +978,11 @@ def _requested_count(question: str, units: str) -> int | None:
 
 
 def requested_quiz_count(question: str) -> int | None:
-    return _requested_count(question, r"questions?|problems?")
+    return _requested_count(
+        question,
+        r"(?:(?:multiple[- ]choice|practice|quiz|test)[ -]+)*"
+        r"(?:questions?|problems?|mcqs?)",
+    )
 
 
 def requested_slide_count(question: str) -> int | None:
@@ -898,6 +1000,10 @@ def _usable_quiz(item: dict[str, Any], candidates: tuple[Candidate, ...]) -> boo
     for question in questions:
         if not isinstance(question, dict):
             return False
+        try:
+            QuizQuestion.model_validate(question)
+        except ValueError:
+            return False
         prompt = question.get("prompt")
         options = question.get("options")
         answer = question.get("answer")
@@ -912,7 +1018,13 @@ def _usable_quiz(item: dict[str, Any], candidates: tuple[Candidate, ...]) -> boo
         if prompt_key in seen_prompts:
             return False
         seen_prompts.add(prompt_key)
-        if not isinstance(options, list) or len(options) < 2:
+        if (
+            not isinstance(options, list)
+            or len(options) < 2
+            or any(
+                not isinstance(option, str) or not option.strip() for option in options
+            )
+        ):
             return False
         if type(answer) is not int or not 0 <= answer < len(options):
             return False
@@ -1031,6 +1143,51 @@ def _usable_quiz_questions(
     ]
 
 
+def _workspace_payload(raw: str, intent: Intent) -> dict[str, Any] | None:
+    parsed = parse_json_object(raw)
+    if parsed is None or intent not in (Intent.QUIZ, Intent.SHEET):
+        return parsed
+    item = parsed.get("item")
+    if "item" not in parsed:
+        required = (
+            ("questions",) if intent is Intent.QUIZ else ("columns", "rows", "sources")
+        )
+        if not all(key in parsed for key in required):
+            return parsed
+        item = {
+            key: parsed[key] for key in ("type", "title", *required) if key in parsed
+        }
+        item.setdefault("type", intent.value)
+    if not isinstance(item, dict) or item.get("type") != intent.value:
+        return parsed
+    item = dict(item)
+    if intent is Intent.QUIZ and isinstance(item.get("questions"), list):
+        item["questions"] = [
+            {**question, "prompt": question["question"]}
+            if isinstance(question, dict)
+            and "prompt" not in question
+            and isinstance(question.get("question"), str)
+            else question
+            for question in item["questions"]
+        ]
+    if (
+        intent is Intent.SHEET
+        and isinstance(item.get("columns"), list)
+        and isinstance(item.get("rows"), list)
+    ):
+        columns = item["columns"]
+        if all(isinstance(column, str) for column in columns) and len(
+            set(columns)
+        ) == len(columns):
+            item["rows"] = [
+                [row[column] for column in columns]
+                if isinstance(row, dict) and set(row) == set(columns)
+                else row
+                for row in item["rows"]
+            ]
+    return {**parsed, "item": item}
+
+
 def _self_contained_option(text: object, options: list[Any]) -> object:
     """Rewrite an option that points at the other options by position so it
     keeps its meaning wherever the shuffle puts it (R4-NEW-b)."""
@@ -1047,6 +1204,23 @@ def _self_contained_option(text: object, options: list[Any]) -> object:
             first, second = (str(options[pick]).strip() for pick in picks)
             return f"Both: {first} and {second}"
     return text
+
+
+def _ordinals_rewritten(explanation: object, options: list[Any]) -> object:
+    """An explanation that says "the first option" names a position. After
+    a shuffle that position is a different choice, so name the option's
+    text instead (R6-NEW-e)."""
+    if not isinstance(explanation, str):
+        return explanation
+
+    def replace(match: re.Match[str]) -> str:
+        name = match.group(1).casefold()
+        index = len(options) - 1 if name == "last" else _ORDINALS.get(name, -1)
+        if not 0 <= index < len(options):
+            return match.group(0)
+        return str(options[index]).strip()
+
+    return _ORDINAL_REF.sub(replace, explanation)
 
 
 def _relettered(explanation: object, order: list[int]) -> object:
@@ -1092,10 +1266,11 @@ def _shuffle_quiz_options(item: dict[str, Any]) -> dict[str, Any]:
             shuffled.append(question)
             continue
         rewritten = [_self_contained_option(option, options) for option in options]
+        explanation = _ordinals_rewritten(question.get("explanation"), options)
         if any(
             isinstance(option, str) and _POSITIONAL_OPTION.search(option)
             for option in rewritten
-        ):
+        ) or (isinstance(explanation, str) and _ORDINAL_REF.search(explanation)):
             shuffled.append(question)
             continue
         order = list(range(len(options)))
@@ -1113,7 +1288,7 @@ def _shuffle_quiz_options(item: dict[str, Any]) -> dict[str, Any]:
             "answer": order.index(answer),
         }
         if "explanation" in question:
-            moved["explanation"] = _relettered(question.get("explanation"), order)
+            moved["explanation"] = _relettered(explanation, order)
         shuffled.append(moved)
     return {**item, "questions": shuffled}
 
@@ -1228,8 +1403,6 @@ def compose_answer(
             structured=False,
             candidates=candidates,
         )
-    if quiz_count is not None:
-        teaching += "\n" + load_prompt("workspace_quiz_count").format(count=quiz_count)
     if slide_count is not None and not 1 <= slide_count <= 50:
         return Composed(
             "A slide deck supports 1–50 slides. Choose a count in that range.",
@@ -1237,7 +1410,14 @@ def compose_answer(
             structured=False,
             candidates=candidates,
         )
-    material = numbered_material(question, candidates, conversation)
+    material = numbered_material(
+        question,
+        candidates,
+        conversation,
+        # A local model can reuse the prefix across follow-ups when the
+        # numbered evidence is the same, even as the conversation grows.
+        evidence_first=intent is Intent.ANSWER and answer_mode is AnswerMode.PLAIN,
+    )
     if intent in (Intent.ANSWER, Intent.GRADED):
         teaching += "\n" + load_prompt("background_review")
     if scope_note:
@@ -1248,24 +1428,18 @@ def compose_answer(
         )
     if intent in (Intent.ANSWER, Intent.GRADED, Intent.CHAT):
         instruction = "tutor_steer" if intent is Intent.GRADED else "tutor_answer"
-        prompt = grounded_prompt(load_prompt(instruction) + teaching, material)
-        text = generate("tutor_answer", prompt)
-        out_of_range = any(n < 1 or n > len(candidates) for n in cited_numbers(text))
-        if out_of_range:
-            text = (
-                "The answer referred to source material it was not given. "
-                "Try again; this reply was withheld."
-            )
-        return Composed(
-            strip_fence_echo(text),
-            intent,
-            structured=False,
-            candidates=candidates,
-            withheld=out_of_range,
+        return _plain_answer(
+            load_prompt(instruction) + teaching, material, candidates, generate, intent
         )
 
+    count_instruction = (
+        "\n" + load_prompt("workspace_quiz_count").format(count=quiz_count)
+        if quiz_count is not None
+        else ""
+    )
     prompt = grounded_prompt(
-        load_prompt(f"workspace_{intent.value}") + teaching, material
+        load_prompt(f"workspace_{intent.value}") + teaching + count_instruction,
+        material,
     )
     schema = workspace_schema(
         intent, len(candidates), quiz_count, slide_count=slide_count
@@ -1276,7 +1450,7 @@ def compose_answer(
         if on_schema_rejected is None or not on_schema_rejected(err):
             raise
         raw = generate("artifact_generation", prompt + _SCHEMA_REMINDER)
-    parsed = parse_json_object(raw)
+    parsed = _workspace_payload(raw, intent)
     item = parsed.get("item") if parsed else None
     # The small local model can produce schema-valid but misleading quizzes.
     # Keep individually verified questions across attempts, while never
@@ -1287,7 +1461,8 @@ def compose_answer(
         or (quiz_count is not None and len(item.get("questions", [])) != quiz_count)
     ):
         accepted: list[dict[str, Any]] = []
-        seen: set[tuple[tuple[int, ...], str]] = set()
+        seen: set[tuple[frozenset[int], str]] = set()
+        prompts: set[str] = set()
         title = "Practice quiz"
         reply = "Here are the questions I could build from your course material."
 
@@ -1299,13 +1474,15 @@ def compose_answer(
             if not isinstance(candidate_item, dict):
                 return
             for valid in _usable_quiz_questions(candidate_item, candidates):
+                stem = " ".join(valid["prompt"].casefold().split())
                 key = (
-                    tuple(valid["sources"]),
+                    frozenset(valid["sources"]),
                     str(valid["options"][valid["answer"]]).strip(" .,:;!?").casefold(),
                 )
-                if key in seen:
+                if key in seen or stem in prompts:
                     continue
                 seen.add(key)
+                prompts.add(stem)
                 accepted.append(valid)
                 title = str(candidate_item.get("title") or title)
 
@@ -1316,13 +1493,27 @@ def compose_answer(
             + load_prompt("workspace_quiz_repair")
             + teaching
         )
-        repair_prompt = grounded_prompt(repair_instruction, material)
         for _ in range(2):
-            if len(accepted) >= (quiz_count or 2):
+            remaining = (quiz_count or 2) - len(accepted)
+            if remaining <= 0:
                 break
+            kept = "\n".join(f"- {q['prompt']}" for q in accepted)
+            repair_material = material
+            if kept:
+                repair_material += "\n\nQuestions already kept:\n" + kept
+            repair_prompt = grounded_prompt(
+                repair_instruction
+                + "\n"
+                + load_prompt("workspace_quiz_remaining").format(count=remaining),
+                repair_material,
+            )
+            repair_schema = workspace_schema(intent, len(candidates), remaining)
+            repair_schema["properties"]["item"]["properties"]["questions"][
+                "minItems"
+            ] = 1
             try:
                 repaired = generate(
-                    "artifact_generation", repair_prompt, response_schema=schema
+                    "artifact_generation", repair_prompt, response_schema=repair_schema
                 )
             except Exception as err:
                 if on_schema_rejected is not None and on_schema_rejected(err):
@@ -1333,8 +1524,7 @@ def compose_answer(
                     break
                 else:
                     raise
-            parsed = parse_json_object(repaired)
-            item = parsed.get("item") if parsed else None
+            parsed = _workspace_payload(repaired, intent)
             collect(parsed)
         if not accepted:
             return Composed(
@@ -1370,7 +1560,9 @@ def compose_answer(
             + "\n\n"
             + load_prompt("workspace_repair")
             + teaching,
-            material + "\n\nPrevious output to replace:\n" + raw,
+            material
+            if intent is Intent.CODE
+            else material + "\n\nPrevious output to replace:\n" + raw,
         )
         try:
             repaired = generate(
@@ -1381,7 +1573,7 @@ def compose_answer(
                 raise
             repaired = generate("artifact_generation", repair_prompt + _SCHEMA_REMINDER)
         workspace_text = _workspace_response(
-            parse_json_object(repaired),
+            _workspace_payload(repaired, intent),
             intent,
             len(candidates),
             passages,
@@ -1446,28 +1638,26 @@ def _compose_quoted(
     parsed = parse_json_object(raw) if raw is not None else None
     answer = parsed.get("answer") if parsed else None
     if not isinstance(answer, str) or not answer.strip():
-        text = generate(
-            "tutor_answer",
-            grounded_prompt(load_prompt("tutor_answer") + teaching, material),
-        )
-        out_of_range = any(n < 1 or n > len(candidates) for n in cited_numbers(text))
-        if out_of_range:
-            text = (
-                "The answer referred to source material it was not given. "
-                "Try again; this reply was withheld."
-            )
-        return Composed(
-            strip_fence_echo(text),
+        return _plain_answer(
+            load_prompt("tutor_answer") + teaching,
+            material,
+            candidates,
+            generate,
             Intent.ANSWER,
-            structured=False,
-            candidates=candidates,
-            withheld=out_of_range,
         )
     verified, rejected = quote_anchors.verify(
         quote_anchors.parse_quotes(parsed.get("quotes") if parsed else None),
         tuple(candidate.text for candidate in candidates),
     )
     text = quote_anchors.anchor_citations(strip_fence_echo(answer.strip()), verified)
+    if not cited_numbers(text) and not _EVIDENCE_LIMITATION.fullmatch(text):
+        return _plain_answer(
+            load_prompt("tutor_answer") + teaching,
+            material,
+            candidates,
+            generate,
+            Intent.ANSWER,
+        )
     out_of_range = any(n < 1 or n > len(candidates) for n in cited_numbers(text))
     if out_of_range:
         text = (

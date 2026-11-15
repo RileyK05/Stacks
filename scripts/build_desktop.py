@@ -47,6 +47,32 @@ def _bundles() -> dict[str, str]:
         raise SystemExit(f"no installer defined for {sys.platform}") from None
 
 
+# Never shipped. The torch stack is a dev-time parity reference for the
+# encoders. scipy (with scikit-learn) arrives with it in the dev
+# environment and was being bundled through onnxruntime's offline tools:
+# about 67 MB the backend never imports. onnxruntime's transformers,
+# quantization and tools packages are model-conversion scripts; the
+# runtime is onnxruntime.capi. The rest are dev tools.
+EXCLUDED_MODULES = (
+    "torch",
+    "sentence_transformers",
+    "transformers",
+    "scipy",
+    "sklearn",
+    "sympy",
+    "onnxruntime.transformers",
+    "onnxruntime.quantization",
+    "onnxruntime.tools",
+    "mypy",
+    "pytest",
+    "_pytest",
+    "tkinter",
+    "IPython",
+    "matplotlib",
+    "pandas",
+)
+
+
 def build_backend() -> Path:
     common = ROOT / "src" / "backend" / "common"
     datas = [
@@ -89,20 +115,15 @@ def build_backend() -> Path:
         "onnxruntime",
         "--collect-submodules",
         "tokenizers",
-        # Course-graph clustering (backend/graph/clustering.py) imports
         # Artifact export: Word and PowerPoint build from template files
         # shipped inside their packages.
         "--collect-data",
         "docx",
         "--collect-data",
         "pptx",
-        "--exclude-module",
-        "torch",
-        "--exclude-module",
-        "sentence_transformers",
-        "--exclude-module",
-        "transformers",
     ]
+    for module in EXCLUDED_MODULES:
+        command += ["--exclude-module", module]
     for source, target in datas:
         command += ["--add-data", f"{source}{os.pathsep}{target}"]
     command.append(str(ROOT / "src" / "backend" / "serve.py"))

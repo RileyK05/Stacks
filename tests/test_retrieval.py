@@ -6,6 +6,7 @@ ingestion tests cover publication of these rows.
 """
 
 import json
+import struct
 from uuid import uuid4
 
 import pytest
@@ -100,6 +101,36 @@ def test_embedding_seam_ignores_non_finite_query(course) -> None:
             10,
         )
     assert candidates == {}
+
+
+def test_embedding_scan_keeps_the_best_window_across_batches(
+    course, monkeypatch
+) -> None:
+    passage = add_chunk(
+        course.course_id, "Opening definition followed by a better example"
+    )
+    competitor = add_chunk(course.course_id, "Different passage", embedding=[0.8, 0.0])
+    monkeypatch.setattr(funnel, "_EMBEDDING_SCAN_BATCH", 1)
+    with connection() as conn:
+        conn.executemany(
+            "INSERT INTO passage_windows VALUES (?, ?, ?, ?, 'test-embed', 2, ?, ?)",
+            [
+                (
+                    uuid4(),
+                    passage,
+                    offset,
+                    offset + 7,
+                    struct.pack("<ff", score, 0),
+                    str(offset),
+                )
+                for offset, score in [(0, 0.5), (15, 0.9)]
+            ],
+        )
+        candidates = funnel.embedding_seam(
+            conn, course.course_id, [1.0, 0.0], "test-embed", 2
+        )
+    assert list(candidates) == [passage, competitor]
+    assert candidates[passage].window_start == 15
 
 
 def test_source_filter_is_applied_before_candidate_limit(course) -> None:
@@ -261,6 +292,31 @@ def test_fuse_embedding_only_quota(course) -> None:
     semantic_ids = (str(semantic_only_1), str(semantic_only_2))
     semantic_in = sum(1 for cid in semantic_ids if cid in ids)
     assert semantic_in == 1, "embedding-only quota: one semantic extra admitted"
+
+
+def test_a_fourth_strong_semantic_hit_still_reaches_the_reranker(course) -> None:
+    """A title page ("... Reached a Record 14 Million in 2023") says each
+    word once, so the keyword seam ranks it below long passages that repeat
+    them, and it arrives as an embedding-only hit. With a quota of 3 it was
+    cut behind three other semantic hits, though the cross-encoder scored it
+    above everything that got in."""
+    add_chunk(course.course_id, "linearity exact term")
+    semantic = [
+        add_chunk(
+            course.course_id,
+            f"structure kept under maps, variant {index}",
+            embedding=[1.0, 0.05 * index],
+        )
+        for index in range(1, 5)
+    ]
+    with connection() as conn:
+        keyword = funnel.keyword_seam(conn, course.course_id, QUERY, 20)
+        embeddings = funnel.embedding_seam(
+            conn, course.course_id, [1.0, 0.0], "test-embed", 20
+        )
+        fused = funnel.fuse(keyword, embeddings, {}, policy=load_retrieval_policy())
+    ids = {candidate.chunk_id for candidate in fused}
+    assert set(semantic) <= ids
 
 
 def test_full_funnel_and_trace_persistence(course) -> None:
@@ -785,7 +841,7 @@ def test_score_mode_funnel_uses_the_wide_pool(course, monkeypatch) -> None:
     from src.backend.retrieval.config import load_rerank_policy
 
     source = insert_source(course.course_id, filename="Week1.txt")
-    for index in range(15):
+    for index in range(40):
         insert_chunk(
             source,
             f"linearity passage number {index} about vector spaces and basis",
@@ -796,7 +852,7 @@ def test_score_mode_funnel_uses_the_wide_pool(course, monkeypatch) -> None:
         funnel,
         "load_rerank_policy",
         lambda: load_rerank_policy().model_copy(
-            update={"mode": "score", "pool_limit": 12}
+            update={"mode": "score", "pool_limit": 35}
         ),
     )
     with connection() as conn:
@@ -804,7 +860,7 @@ def test_score_mode_funnel_uses_the_wide_pool(course, monkeypatch) -> None:
             conn, course.course_id, "linearity vector spaces", _policy()
         )
     anchors = [c for c in result.candidates if not c.context_for]
-    assert len(anchors) == 12
+    assert len(anchors) == 35
     assert len(anchors) > _policy().final_k
 
 
