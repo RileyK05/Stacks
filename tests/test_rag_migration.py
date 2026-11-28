@@ -155,6 +155,8 @@ def test_old_annotations_and_history_survive_retiring_the_old_stores(
         "026",
         "027",
         "028",
+        "029",
+        "030",
     ]
     conn = connect(path)
     try:

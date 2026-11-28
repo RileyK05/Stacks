@@ -309,8 +309,9 @@ class IngestionHandlers:
                     and len(rendered) > 1
                 ):
                     # More output headroom was already tried by generate when
-                    # available. Reprompt with fewer pages and keep that size
-                    # for the rest of this source.
+                    # available. Reprompt with half the pages and keep that
+                    # size for the rest of this source; a batch that still
+                    # truncates halves again down to one page.
                     self._ocr_request_pages = len(rendered) // 2
                     self._recognize_bounded_batch(rendered, recognized, failures)
                     return
@@ -327,10 +328,14 @@ class IngestionHandlers:
                     if delay > 0:
                         self.sleeper(delay)
                     continue
-                if len(rendered) > 1 and retryable:
-                    # A refused or transient batch failure drops all its pages
-                    # at once; read them one at a time so a dropped connection
-                    # costs one page, not the whole batch (R5-NEW-o).
+                # Several dense pages can outgrow a model's output limit
+                # where each page alone fits (a model without a profile gets
+                # the 2048-token default for a 4-page batch).
+                truncated = isinstance(err, provider.ModelOutputTruncatedError)
+                if len(rendered) > 1 and (retryable or truncated):
+                    # A refused, transient or truncated batch failure drops all
+                    # its pages at once; read them one at a time so it costs
+                    # one page, not the whole batch (R5-NEW-o).
                     for page in rendered:
                         self._recognize_single_page(page, recognized, failures)
                     return

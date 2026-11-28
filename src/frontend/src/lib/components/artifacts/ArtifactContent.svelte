@@ -14,6 +14,7 @@
     SheetContent,
     SlidesContent
   } from '$lib/stores/artifact.svelte';
+
   import FlashcardsArtifact from './FlashcardsArtifact.svelte';
   import QuizArtifact from './QuizArtifact.svelte';
   import type { PracticeContext } from '$lib/stores/practice.svelte';
@@ -76,6 +77,7 @@
       />
     {:catch}
       <p class="text-sm text-danger-text">Could not open the editor. Reload Stacks and try again.</p>
+      <RichText text={doc.markdown} class="text-[15px] sm:prose-base" />
     {/await}
   {:else if doc.markdown.trim()}
     <RichText text={doc.markdown} class="text-[15px] sm:prose-base" />

@@ -33,3 +33,13 @@ test('a formatter error lets the reader fall back to plain text', (t) => {
   });
   assert.equal(renderRichText('Readable text'), null);
 });
+
+test('grouped citation markers get a title per number', () => {
+  const linked = linkCitationTitles('Land loss [6, 10].', [
+    { marker: 6, filename: 'Gutierrez.pdf', label: 'page 4' },
+    { marker: 10, filename: 'Gutierrez.pdf', label: 'page 9' }
+  ]);
+  const html = renderMarkdown(linked);
+  assert.equal(html.includes('title="Gutierrez.pdf, page 4"'), true);
+  assert.equal(html.includes('title="Gutierrez.pdf, page 9"'), true);
+});

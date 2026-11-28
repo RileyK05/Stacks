@@ -15,12 +15,17 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
-from src.backend.common import model_profiles, providers
+from src.backend.common import model_capabilities, model_profiles, providers
 from src.backend.common.generation_config import (
     GenerationPolicy,
     load_generation_policy,
 )
 from src.backend.common.providers import ResolvedProvider
+
+# The largest first request for a model whose ceiling is known: room for
+# thinking plus a long workspace item, while keeping the operation's
+# requested-token bound meaningful.
+FIRST_CALL_CAP = 32768
 
 
 class GenerationLimitError(RuntimeError):
@@ -36,6 +41,9 @@ class CallLimits:
     available_output_tokens: int | None
     max_recoveries: int
     images: bool = False
+    # No profile: the ceiling is the task's need, not a known model limit, so
+    # one retry goes straight there instead of doubling through wasted calls.
+    jump_to_ceiling: bool = False
 
     def wider(self) -> CallLimits | None:
         ceiling = self.output_ceiling
@@ -44,7 +52,9 @@ class CallLimits:
                 # Image token costs are not inferred from PNG byte counts.
                 return None
             ceiling = min(ceiling, self.available_output_tokens)
-        allowance = min(self.output_tokens * 2, ceiling)
+        allowance = (
+            ceiling if self.jump_to_ceiling else min(self.output_tokens * 2, ceiling)
+        )
         return (
             replace(self, output_tokens=allowance)
             if allowance > self.output_tokens
@@ -71,8 +81,13 @@ def plan_call(
         else defaults.max_output_tokens
     )
     ceiling = profile.output_token_limit if profile else None
-    ceiling = ceiling or preferred
-    thinking = profile.reasoning if profile else defaults.enable_thinking
+    # An unknown model starts at the short default, but a reply it cut off
+    # may widen up to what the task asks for: a quiz or study guide needs
+    # more than 2048 tokens and otherwise fails outright.
+    ceiling = ceiling or max(
+        preferred, demand.desired_output_tokens, demand.widen_to_output_tokens or 0
+    )
+    thinking = task_thinking(task, endpoint.model, policy)
     if thinking:
         # A reasoning model still needs room to think, but it must not claim
         # its full maximum for every task: a 1024-token summary reserving
@@ -83,6 +98,22 @@ def plan_call(
     else:
         desired = min(demand.desired_output_tokens, preferred)
     output = min(desired, ceiling)
+    if profile is None or profile.max_output_tokens is None:
+        # The provider states this model's ceiling (Anthropic's Models API):
+        # ask for what the task needs at once instead of the unknown-model
+        # default. Output is billed as generated, not as requested, and a
+        # thinking model spends part of it reasoning: a 5-question quiz on
+        # Claude Haiku 5.5 used ~5,000 tokens, so every 2048-token first
+        # call was cut off and redone.
+        known = model_capabilities.capabilities_for(endpoint).max_output_tokens
+        if known:
+            caps = model_capabilities.capabilities_for(endpoint)
+            thinks = caps.thinks and demand.reasoning is not False
+            want = demand.desired_output_tokens * (
+                demand.reasoning_multiplier if thinks else 1
+            )
+            output = min(known, max(output, min(want, FIRST_CALL_CAP)))
+            ceiling = min(known, max(output, demand.widen_to_output_tokens or 0, want))
     context = profile.context_window_tokens if profile else None
     if endpoint.name == "local":
         from src.backend.runtime.config import load_runtime_config
@@ -117,7 +148,15 @@ def plan_call(
             )
         output = min(output, available)
     return CallLimits(
-        output, ceiling, estimate, context, available, demand.max_recoveries, images
+        output,
+        ceiling,
+        estimate,
+        context,
+        available,
+        demand.max_recoveries,
+        images,
+        jump_to_ceiling=endpoint.name != "local"
+        and (profile is None or profile.output_token_limit is None),
     )
 
 
@@ -231,6 +270,20 @@ def operation(
         yield active
     finally:
         _OPERATION.reset(token)
+
+
+def task_thinking(
+    task: str, model: str, policy: GenerationPolicy | None = None
+) -> bool:
+    """Whether this call lets the model reason: the task's override in
+    configs/generation.toml, else the model's profile, else the default."""
+    demand = (policy or load_generation_policy()).tasks.get(task)
+    if demand is not None and demand.reasoning is not None:
+        return demand.reasoning
+    profile = model_profiles.profile_for(model)
+    if profile is not None:
+        return profile.reasoning
+    return providers.load_models_config().generation.enable_thinking
 
 
 def output_allowance() -> int | None:

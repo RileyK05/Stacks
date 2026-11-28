@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import tomllib
 from functools import cache
 from pathlib import Path
 
 from pydantic import BaseModel, Field, model_validator
 from src.backend.common.config import PROJECT_ROOT
 from src.backend.common.schemas.base import KNOWN_GENERATION_TASKS
+from src.backend.common.toml_cache import load_toml
 
 DEFAULT_GENERATION_POLICY_PATH = PROJECT_ROOT / "configs" / "generation.toml"
 
@@ -22,6 +22,15 @@ class GenerationTask(BaseModel):
     # costs the student the whole wait (R4-NEW-q). The multiple must still
     # leave a widening step below the model's ceiling.
     reasoning_multiplier: int = Field(default=4, ge=1, le=16)
+    # How far a cut-off reply from a cloud model with no profile may widen.
+    # None: to desired_output_tokens. A comparison across readings outgrew
+    # the 2048-token answer and had no room to retry.
+    widen_to_output_tokens: int | None = Field(default=None, ge=1)
+    # Overrides the model profile's reasoning switch for this task. OCR is
+    # transcription: a reasoning model left to think spends 10-15x the
+    # tokens of the answer and can run into its output ceiling on a dense
+    # page. None lets the model profile decide.
+    reasoning: bool | None = None
 
 
 class GenerationPolicy(BaseModel):
@@ -52,8 +61,7 @@ class GenerationPolicy(BaseModel):
 
 @cache
 def _load(path: Path) -> GenerationPolicy:
-    with path.open("rb") as handle:
-        raw = tomllib.load(handle)
+    raw = load_toml(path)
     return GenerationPolicy(
         version=raw["version"]["generation_policy_version"],
         **raw["operation"],

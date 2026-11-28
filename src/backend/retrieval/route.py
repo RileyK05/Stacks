@@ -9,9 +9,12 @@ fix for STK-025/044, STK-039 and R5-NEW-p. Pure functions except
 
 from __future__ import annotations
 
+import functools
 import re
+import unicodedata
 from collections.abc import Collection
 from dataclasses import dataclass
+from pathlib import PurePath
 from uuid import UUID
 
 from src.backend.common import source_weeks as stored_weeks
@@ -35,6 +38,8 @@ _WEEK_MENTION = re.compile(
 )
 _WEEK_RANGE_MARK = re.compile(r"(?i)\d\s*(?:-|–|—|to|through|thru)\s*\d")
 _PHRASE_TOKEN = re.compile(r"[a-z0-9]+")
+_WORD = re.compile(r"[^\W\d_]+")
+_CAMEL_PART = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])")
 
 
 # Words that name a kind of source. Readings are the textbook and notes
@@ -262,17 +267,24 @@ def week_sources(
     course_id: UUID,
     weeks: tuple[int, ...] | list[int],
     source_ids: Collection[UUID] | None = None,
+    *,
+    include_unplaced: bool = False,
 ) -> tuple[UUID, ...] | None:
     """Sources placed in any of `weeks`, narrowed to the caller's selection.
     None when that names nothing, so the caller fails open instead of
-    searching an empty course."""
+    searching an empty course.
+
+    `include_unplaced` also keeps sources no week places at all: a reading
+    whose filename names no week ("Gutierrez_1995_p13-38.pdf") may well be
+    that week's reading, and dropping it gave a "Weeks 1-3" study guide
+    built from the Week 1 slides alone."""
     if not weeks:
         return None
     wanted = set(weeks)
     matched = {
         source_id
         for source_id, placed in source_weeks(conn, course_id).items()
-        if wanted.intersection(placed)
+        if (include_unplaced and not placed) or wanted.intersection(placed)
     }
     if source_ids is not None:
         matched &= set(source_ids)
@@ -337,16 +349,23 @@ def narrow(
     course_id: UUID,
     addresses: Addresses,
     source_ids: Collection[UUID] | None,
+    query: str = "",
 ) -> tuple[tuple[UUID, ...] | None, dict[str, object]]:
-    """Apply a question's week, kind and authors to the caller's selection.
-    A filter that matches nothing is skipped (fail open), and each narrows
-    within the one before, never outside it. Returns the selection (None:
-    the whole course) and what was applied, for the trace."""
+    """Apply a question's week, kind, authors and source names to the
+    caller's selection. A filter that matches nothing is skipped (fail open),
+    and each narrows within the one before, never outside it. Returns the
+    selection (None: the whole course) and what was applied, for the trace.
+
+    Author mentions are precise ("the Ortiz reading"); a filename word
+    ("Resendez") is the broader net, so a comparison that names two readings
+    keeps both."""
     selected = tuple(source_ids) if source_ids is not None else None
-    week_filter = kind_filter = author_filter = "off"
+    week_filter = kind_filter = author_filter = name_filter = "off"
     authors: tuple[str, ...] = ()
     if addresses.weeks:
-        matched = week_sources(conn, course_id, addresses.weeks, selected)
+        matched = week_sources(
+            conn, course_id, addresses.weeks, selected, include_unplaced=True
+        )
         week_filter = "matched" if matched else "no_match"
         selected = matched or selected
     if addresses.source_types is not None:
@@ -357,12 +376,25 @@ def narrow(
         named, authors = name_sources(conn, course_id, addresses.names, selected)
         author_filter = "matched" if named else "no_match"
         selected = named or selected
+    if query:
+        policy = load_route_policy()
+        if policy.enabled:
+            matched_names = named_sources(query, source_names(conn, course_id, policy))
+            if matched_names:
+                if selected is not None:
+                    matched_names &= set(selected)
+                if matched_names:
+                    selected = tuple(matched_names)
+                    name_filter = "matched"
+                else:
+                    name_filter = "no_match"
     return selected, {
         "week_filter": week_filter,
         "kinds": sorted(addresses.source_types or ()),
         "kind_filter": kind_filter,
         "authors": list(authors),
         "author_filter": author_filter,
+        "name_filter": name_filter,
     }
 
 
@@ -383,4 +415,51 @@ def source_weeks(conn: Connection, course_id: UUID) -> dict[UUID, tuple[int, ...
         for source_id, placed in stored_weeks.course_weeks(
             conn, course_id, indexed_only=True
         ).items()
+    }
+
+
+def _fold(text: str) -> str:
+    """Case- and accent-insensitive form: "Reséndez" and "resendez" match."""
+    decomposed = unicodedata.normalize("NFKD", text)
+    return "".join(c for c in decomposed if not unicodedata.combining(c)).casefold()
+
+
+def filename_names(filename: str, policy: RoutePolicy | None = None) -> frozenset[str]:
+    """The words a student might name a source by: the filename stem's
+    words and their camel-case parts ("GarciaSanchez_2021_Ch2" -> garcia,
+    sanchez, garciasanchez), minus short and generic words."""
+    policy = policy or load_route_policy()
+    return _filename_names(filename, policy.name_min_chars, policy.name_stopwords)
+
+
+@functools.lru_cache(maxsize=4096)
+def _filename_names(
+    filename: str, min_chars: int, stopwords: tuple[str, ...]
+) -> frozenset[str]:
+    # Cached: every message asked for every source's names (1,060 parses
+    # for two messages in a 100-file course).
+    stop = {_fold(word) for word in stopwords}
+    names: set[str] = set()
+    for word in _WORD.findall(PurePath(filename).stem):
+        for part in (word, *_CAMEL_PART.findall(word)):
+            folded = _fold(part)
+            if len(folded) >= min_chars and folded not in stop:
+                names.add(folded)
+    return frozenset(names)
+
+
+def named_sources(text: str, names: dict[UUID, frozenset[str]]) -> set[UUID]:
+    """The sources whose filename words appear as whole words in `text`."""
+    words = {_fold(word) for word in _WORD.findall(text)}
+    return {source_id for source_id, own in names.items() if own & words}
+
+
+def source_names(
+    conn: Connection, course_id: UUID, policy: RoutePolicy | None = None
+) -> dict[UUID, frozenset[str]]:
+    rows = conn.execute(
+        get("retrieval", "course_source_filenames"), {"course_id": course_id}
+    ).fetchall()
+    return {
+        row["source_id"]: filename_names(row["filename"] or "", policy) for row in rows
     }

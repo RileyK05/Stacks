@@ -26,7 +26,6 @@ from src.backend.retrieval.config import (
 )
 
 _FILE = "retrieval"
-_EMBEDDING_SCAN_BATCH = 512
 
 KEYWORD = "keyword"
 GRAPH = "graph"
@@ -34,6 +33,10 @@ CONTEXT = "context"
 GENERATED = "generated_lookup"
 EMBEDDING = "embedding"
 LABEL = "label"
+# A passage kept for one of several readings the question names ("compare
+# Resendez and Gutierrez"); pinned through the reranker like a label.
+NAMED = "named"
+PINNED_LAYERS = frozenset({LABEL, NAMED})
 
 # Only letters and digits (of any script) survive keyword tokenization.
 # Everything else — including every FTS5 operator ( ) " * ^ : + - and the
@@ -359,6 +362,73 @@ def has_searchable_passages(
     )
 
 
+_EMBEDDING_INDEX: dict[
+    tuple[Any, ...], tuple[tuple[Any, ...], list[dict[str, Any]], np.ndarray]
+] = {}
+_EMBEDDING_INDEX_LIMIT = 4
+
+
+def _embedding_index(
+    conn: Connection,
+    course_id: UUID,
+    model: str,
+    dimension: int,
+    source_ids: Collection[UUID] | None,
+) -> tuple[list[dict[str, Any]], np.ndarray]:
+    """The course's valid stored vectors as one matrix, with their row
+    metadata. Every question used to read every vector back from SQLite and
+    rebuild it (5,700 windows: ~63,000 UUID parses per question); it is now
+    rebuilt only when `embedding_fingerprint` changes."""
+    scope = (
+        tuple(sorted(str(source) for source in source_ids))
+        if source_ids is not None
+        else None
+    )
+    key = (course_id, model, dimension, scope)
+    fingerprint = tuple(
+        conn.execute(
+            get(_FILE, "embedding_fingerprint"),
+            {"course_id": course_id, "model": model},
+        )
+        .fetchone()
+        .values()
+    )
+    cached = _EMBEDDING_INDEX.get(key)
+    if cached is not None and cached[0] == fingerprint:
+        return cached[1], cached[2]
+    rows = conn.execute(
+        get(_FILE, "embedding_rows"),
+        {
+            "course_id": course_id,
+            "model": model,
+            "source_ids": json_ids(source_ids) if source_ids is not None else None,
+        },
+    ).fetchall()
+    rows = [
+        row
+        for row in rows
+        if row["dimension"] == dimension
+        and len(row["embedding"]) == dimension * np.dtype("<f4").itemsize
+    ]
+    if rows:
+        matrix = np.frombuffer(
+            b"".join(row["embedding"] for row in rows), dtype="<f4"
+        ).reshape(len(rows), dimension)
+        valid = np.isfinite(matrix).all(axis=1)
+        rows = [
+            {k: v for k, v in row.items() if k != "embedding"}
+            for row, keep in zip(rows, valid, strict=True)
+            if keep
+        ]
+        matrix = np.ascontiguousarray(matrix[valid])
+    else:
+        matrix = np.zeros((0, dimension), dtype=np.float32)
+    if len(_EMBEDDING_INDEX) >= _EMBEDDING_INDEX_LIMIT:
+        _EMBEDDING_INDEX.pop(next(iter(_EMBEDDING_INDEX)))
+    _EMBEDDING_INDEX[key] = (fingerprint, rows, matrix)
+    return rows, matrix
+
+
 def embedding_seam(
     conn: Connection,
     course_id: UUID,
@@ -376,78 +446,47 @@ def embedding_seam(
     comparing mismatched vector spaces would rank garbage silently."""
     if not query_embedding or limit < 1:
         return {}
-    dimension = len(query_embedding)
     query_vector = np.asarray(query_embedding, dtype=np.float32)
     if not np.isfinite(query_vector).all():
         return {}
-    source_filter = json_ids(source_ids) if source_ids is not None else None
-    cursor = conn.execute(
-        get(_FILE, "embedding_rows"),
-        {
-            "course_id": course_id,
-            "model": model,
-            "source_ids": source_filter,
-        },
+    rows, matrix = _embedding_index(
+        conn, course_id, model, len(query_embedding), source_ids
     )
-    selected: dict[UUID, tuple[float, int, dict[str, Any]]] = {}
-    position = 0
-    vector_bytes = dimension * np.dtype("<f4").itemsize
-    while batch := cursor.fetchmany(_EMBEDDING_SCAN_BATCH):
-        rows = [
-            row
-            for row in batch
-            if row["dimension"] == dimension and len(row["embedding"]) == vector_bytes
-        ]
-        if not rows:
-            continue
-        matrix = np.frombuffer(
-            b"".join(row["embedding"] for row in rows), dtype="<f4"
-        ).reshape(len(rows), dimension)
-        valid = np.flatnonzero(np.isfinite(matrix).all(axis=1))
-        scores = matrix[valid] @ query_vector
-        seen: set[UUID] = set()
-        for index in np.argsort(-scores, kind="stable"):
-            offset = int(valid[index])
-            row = rows[offset]
-            chunk_id = row["chunk_id"]
-            if chunk_id in seen:
-                continue
-            seen.add(chunk_id)
-            score = float(scores[index])
-            previous = selected.get(chunk_id)
-            if previous is None or score > previous[0]:
-                selected[chunk_id] = (score, position + offset, row)
-            if len(seen) == limit:
-                break
-        position += len(rows)
-        # A window outside its block's top distinct passages cannot enter
-        # the global top set. Keep scan order as the tie breaker.
-        selected = dict(
-            sorted(selected.items(), key=lambda item: (-item[1][0], item[1][1]))[:limit]
-        )
-    if not selected:
+    if not rows:
         return {}
+    scores = matrix @ query_vector
+    top = np.argsort(-scores, kind="stable")
+    selected: list[tuple[int, dict[str, Any]]] = []
+    seen: set[UUID] = set()
+    for index in top:
+        row = rows[int(index)]
+        if row["chunk_id"] in seen:
+            continue
+        if len(selected) >= limit:
+            break
+        seen.add(row["chunk_id"])
+        selected.append((int(index), row))
     originals = conn.execute(
         get("passages", "eligible_support"),
         {
             "course_id": course_id,
-            "chunk_ids": json_ids(selected),
-            "source_ids": source_filter,
+            "chunk_ids": json_ids(seen),
+            "source_ids": json_ids(source_ids) if source_ids is not None else None,
         },
     ).fetchall()
     texts = {row["chunk_id"]: row["text"] for row in originals}
     out: dict[UUID, Candidate] = {}
-    for chunk_id, (score, _, row) in selected.items():
-        if chunk_id not in texts:
+    for index, row in selected:
+        if row["chunk_id"] not in texts:
             continue
-        out[chunk_id] = Candidate(
-            chunk_id=chunk_id,
+        out[row["chunk_id"]] = Candidate(
+            chunk_id=row["chunk_id"],
             source_id=row["source_id"],
             locator_id=row["locator_id"],
             chunk_index=row["chunk_index"],
-            text=texts[chunk_id],
+            text=texts[row["chunk_id"]],
             layers=frozenset({EMBEDDING}),
-            rank=score,
+            rank=float(scores[int(index)]),
             window_start=row["window_start"],
             window_end=row["window_end"],
         )
@@ -791,8 +830,9 @@ def retrieve(
     unselected sources cannot consume the selected sources' candidate slots.
 
     Explicit addresses in the question are routed first: a named week filters
-    to that week's sources (fails open when none match), and a named label is
-    pinned ahead of the fused result.
+    to that week's sources (fails open when none match), a source named by a
+    distinctive filename word ("the Resendez reading") filters to it, and a
+    named label is pinned ahead of the fused result.
 
     `mode` forces "top_k" or "score"; None follows `[rerank] mode` in config."""
     route_policy = load_route_policy()
@@ -801,10 +841,12 @@ def retrieve(
         if route_policy.enabled
         else route.Addresses((), ())
     )
-    # A named week, then a named kind of source ("the Week 4 readings"),
+    # A named week, kind of source ("the Week 4 readings") and author
     # narrow the caller's selection. Each fails open: a filter that matches
     # nothing keeps what the caller selected (never silently search nothing).
-    selected_sources, applied = route.narrow(conn, course_id, addresses, source_ids)
+    selected_sources, applied = route.narrow(
+        conn, course_id, addresses, source_ids, query
+    )
     route_info: dict[str, object] = {
         "labels": list(addresses.labels),
         "weeks": list(addresses.weeks),
@@ -944,6 +986,30 @@ def retrieve(
     final = surrounding_context(
         conn, course_id, final, embedding_model or "", selected_sources
     )
+    named_sources = (
+        set(selected_sources)
+        if selected_sources is not None
+        and (
+            applied.get("author_filter") == "matched"
+            or applied.get("name_filter") == "matched"
+        )
+        else set()
+    )
+    if len(named_sources) > 1:
+        final = _each_named_source(
+            conn, course_id, final, named_sources, embedding_model=embedding_model
+        )
+    if not final and named_sources:
+        # The student named the source, so it is the evidence even when no
+        # seam matched their wording: give a spread of it, not nothing.
+        final = overview(
+            conn,
+            course_id,
+            policy.final_k,
+            embedding_model=embedding_model,
+            source_ids=selected_sources,
+        ).candidates
+        route_info["author_fallback"] = "overview"
     contribution: dict[str, int] = {}
     for candidate in final:
         for layer in candidate.layers:
@@ -953,6 +1019,37 @@ def retrieve(
         layer_contribution=contribution,
         route=route_info,
     )
+
+
+def _each_named_source(
+    conn: Connection,
+    course_id: UUID,
+    final: tuple[Candidate, ...],
+    named: set[UUID],
+    *,
+    embedding_model: str | None,
+    per_source: int = 2,
+) -> tuple[Candidate, ...]:
+    """Every reading the question names keeps passages, pinned. Fused ranking
+    let one reading take every slot, and "compare Resendez with Gutierrez"
+    was answered as "the text does not contain any information about
+    Resendez"."""
+    kept: list[Candidate] = []
+    for source_id in sorted(named, key=str):
+        own = [c for c in final if c.source_id == source_id and not c.context_for]
+        if not own:
+            own = list(
+                overview(
+                    conn,
+                    course_id,
+                    per_source,
+                    embedding_model=embedding_model,
+                    source_ids=(source_id,),
+                ).candidates
+            )
+        kept.extend(replace(c, layers=c.layers | {NAMED}) for c in own[:per_source])
+    pinned = {c.chunk_id for c in kept}
+    return tuple(_dedupe([*kept, *(c for c in final if c.chunk_id not in pinned)]))
 
 
 OVERVIEW = "overview"
@@ -981,7 +1078,9 @@ def overview(
     if query and load_route_policy().enabled:
         addresses = route.parse_addresses(query)
         weeks = addresses.weeks
-        source_ids, applied = route.narrow(conn, course_id, addresses, source_ids)
+        source_ids, applied = route.narrow(
+            conn, course_id, addresses, source_ids, query
+        )
     rows = conn.execute(
         get("passages", "course_passages"),
         {
@@ -1008,16 +1107,34 @@ def overview(
         return RetrievalResult(candidates=(), route=route_info)
     per_source = max(1, limit // len(by_source))
     picked: list[dict[str, Any]] = []
+    # With a handful of sources (an exam's readings), one passage of each is
+    # pinned through the reranker: otherwise a study guide for exam 1 could
+    # leave a whole assigned reading out.
+    pin_each = len(by_source) <= max(1, limit // 2)
+    pinned: set[UUID] = set()
+    spreads: list[list[dict[str, Any]]] = []
     for chunks in list(by_source.values())[:limit]:
         take = min(len(chunks), per_source)
         if take == 1:
-            picked.append(chunks[0])
-            continue
-        # Spread over the whole source, first and last chunk included, so a
-        # source's opening and closing material both reach the overview (CR-12).
-        picked.extend(
-            chunks[index * (len(chunks) - 1) // (take - 1)] for index in range(take)
-        )
+            spread = [chunks[0]]
+        else:
+            # Spread over the whole source, first and last chunk included, so
+            # a source's opening and closing material both reach the overview
+            # (CR-12).
+            spread = [
+                chunks[index * (len(chunks) - 1) // (take - 1)] for index in range(take)
+            ]
+        middle = spread[len(spread) // 2]
+        if pin_each:
+            pinned.add(middle["chunk_id"])
+        # The middle of a reading leads its share: a first chunk is often a
+        # title page ("THE CAUSE OF FREEDOM … OXFORD UNIVERSITY PRESS"), and a
+        # tight budget may keep only one passage per reading.
+        spreads.append([middle, *(row for row in spread if row is not middle)])
+    # Interleave the sources: a token budget later keeps passages in order, and
+    # source-by-source order let the first two readings use all of it.
+    for rank in range(max((len(spread) for spread in spreads), default=0)):
+        picked.extend(spread[rank] for spread in spreads if rank < len(spread))
     final = tuple(
         Candidate(
             chunk_id=row["chunk_id"],
@@ -1025,7 +1142,9 @@ def overview(
             locator_id=row["locator_id"],
             chunk_index=row["chunk_index"],
             text=row["text"],
-            layers=frozenset({OVERVIEW}),
+            layers=frozenset({OVERVIEW, NAMED})
+            if row["chunk_id"] in pinned
+            else frozenset({OVERVIEW}),
             rank=0.5,
         )
         for row in picked[:limit]

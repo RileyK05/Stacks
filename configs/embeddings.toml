@@ -18,9 +18,12 @@ query_prefix = ""
 document_prefix = ""
 
 [ingest]
-# Texts per ONNX call after grouping by token length. Smaller batches
-# cut padding and reduce the size of temporary inference buffers.
-batch_size = 4
+# Chunks embedded per model.forward call. Texts are length-sorted before
+# batching. Measured on a 4-core CPU: 96 chunks took 58.9 s at 32 unsorted
+# and 22.9 s at 8 sorted; 2 is as fast as 8 and holds ~540 MB less
+# activation memory (encoders _options also drops the ORT arena and, on a
+# low-memory machine, disables weight prepacking).
+batch_size = 2
 
 [query]
 # The retrieval seam embeds one query per ask. Candidates must exceed

@@ -14,6 +14,7 @@ checks that parity against the torch implementation.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import logging
@@ -150,7 +151,10 @@ def _options(*, lean: bool = False) -> Any:
         load_embedding_policy().encoder_threads
     )
     options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-    options.add_session_config_entry("session.force_spinning_stop", "1")
+    # No busy-waiting between runs: the embedder and reranker share the cores,
+    # and a spinning pool slowed the next model's run (query embedding 60 ->
+    # 30 ms) and burned CPU while the app sat idle.
+    options.add_session_config_entry("session.intra_op.allow_spinning", "0")
     # The CPU arena grows to the largest batch it has served and never
     # shrinks: granite-r2 held 260 MB more after 96 passages with it, at the
     # same speed without it (measured on CPU; DirectML has its own allocator).
@@ -162,6 +166,9 @@ def _options(*, lean: bool = False) -> Any:
         # under pressure instead of paging out: 500 MB less committed memory
         # for about 20% slower embedding.
         options.add_session_config_entry("session.disable_prepacking", "1")
+        # No pre-planned activation buffers either: they kept the largest
+        # batch's memory for the life of the app.
+        options.enable_mem_pattern = False
     return options
 
 
@@ -372,7 +379,6 @@ class OnnxEmbedder:
             key: padding[key]
             for key in ("direction", "pad_id", "pad_type_id", "pad_token")
         }
-        self._tokenizer.no_padding()
         from tokenizers import Tokenizer
 
         self._count_tokenizer = Tokenizer.from_str(self._tokenizer.to_str())
@@ -382,8 +388,13 @@ class OnnxEmbedder:
         self._session, self.placement = _place(
             self._model_path, f"{spec.repo}@{spec.revision}", self._probe, _same_vectors
         )
+        # Retrieval budgets count the same chunks on every question.
+        self._token_counts = functools.lru_cache(maxsize=8192)(self._count_tokens)
 
     placement: Placement = accelerators.CPU_PLACEMENT
+
+    def _count_tokens(self, text: str) -> int:
+        return len(self._count_tokenizer.encode(text).ids)
 
     def _probe(self, session: Any) -> np.ndarray:
         texts = list(_PROBE_TEXTS)
@@ -405,7 +416,7 @@ class OnnxEmbedder:
             self.placement = accelerators.CPU_PLACEMENT
 
     def token_count(self, text: str) -> int:
-        return len(self._count_tokenizer.encode(text).ids)
+        return int(self._token_counts(text))
 
     def get_embedding_dimension(self) -> int:
         if self._dimension is None:
@@ -452,21 +463,20 @@ class OnnxEmbedder:
         if batch_size < 1:
             raise ValueError("embedding batch size must be positive")
         output: np.ndarray | None = None
-        # Sort a bounded group at a time so large sources do not retain every
-        # tokenized passage while inference runs. Pad only after grouping.
+        # Batch similar lengths together: the tokenizer pads each call to its
+        # longest text, so mixed lengths spend most of the work on padding.
+        # The group bound keeps a large source from retaining every encoding
+        # while inference runs; output order is restored below.
         group_size = max(128, batch_size)
         for start in range(0, len(texts), group_size):
-            encodings = self._tokenizer.encode_batch(texts[start : start + group_size])
-            order = sorted(
-                range(len(encodings)), key=lambda index: len(encodings[index])
-            )
+            group = texts[start : start + group_size]
+            order = sorted(range(len(group)), key=lambda index: len(group[index]))
             for offset in range(0, len(order), batch_size):
                 indices = order[offset : offset + batch_size]
-                batch = [encodings[index] for index in indices]
-                width = len(batch[-1])
-                for encoding in batch:
-                    encoding.pad(width, **self._padding)
-                vectors = self._run_batch(batch)[:, 0, :].astype(np.float32)
+                encodings = self._tokenizer.encode_batch(
+                    [group[index] for index in indices]
+                )
+                vectors = self._run_batch(encodings)[:, 0, :].astype(np.float32)
                 if normalize_embeddings:
                     norms = np.linalg.norm(vectors, axis=1, keepdims=True)
                     vectors /= np.maximum(norms, np.float32(1e-12))

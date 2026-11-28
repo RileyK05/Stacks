@@ -19,8 +19,8 @@
   let copyTimer: ReturnType<typeof setTimeout> | null = null;
   onDestroy(() => { if (copyTimer) clearTimeout(copyTimer); });
 
-  // highlight.js loads with the first code block, not with the page: the
-  // block shows as plain text for the moment it takes.
+  // highlight.js (37 languages, ~240 kB) loads with the first code block,
+  // not with the page: the block shows as plain text for the moment it takes.
   let hljs = $state<HLJSApi | null>(null);
   onMount(() => {
     void import('highlight.js/lib/common').then((module) => (hljs = module.default)).catch(() => {});

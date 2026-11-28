@@ -103,14 +103,11 @@ def test_embedding_seam_ignores_non_finite_query(course) -> None:
     assert candidates == {}
 
 
-def test_embedding_scan_keeps_the_best_window_across_batches(
-    course, monkeypatch
-) -> None:
+def test_embedding_seam_keeps_the_best_window_per_chunk(course) -> None:
     passage = add_chunk(
         course.course_id, "Opening definition followed by a better example"
     )
     competitor = add_chunk(course.course_id, "Different passage", embedding=[0.8, 0.0])
-    monkeypatch.setattr(funnel, "_EMBEDDING_SCAN_BATCH", 1)
     with connection() as conn:
         conn.executemany(
             "INSERT INTO passage_windows VALUES (?, ?, ?, ?, 'test-embed', 2, ?, ?)",

@@ -113,6 +113,17 @@ WHERE chunks_fts MATCH :match
 ORDER BY rank DESC, chunk.chunk_index
 LIMIT :limit;
 
+-- name: course_source_filenames
+-- Source id + filename for a course's live sources, so address routing can
+-- name a source the student refers to ("the Resendez reading") and infer a
+-- source's week from its filename.
+SELECT source.source_id, source.filename
+FROM sources AS source
+JOIN courses AS course ON course.course_id = source.course_id
+WHERE source.course_id = :course_id
+  AND course.deleted_at IS NULL
+  AND (source.status = 'indexed' OR EXISTS (SELECT 1 FROM source_indexes WHERE source_id = source.source_id));
+
 -- name: chunk_id_locator_labels
 -- Per-chunk labels (no DISTINCT across chunks) so the retrieval eval can
 -- score reciprocal rank at a candidate's own position (B-07).
@@ -131,3 +142,23 @@ JOIN courses AS course ON course.course_id = source.course_id
 WHERE source.course_id = :course_id
   AND course.deleted_at IS NULL
   AND (source.status = 'indexed' OR EXISTS (SELECT 1 FROM source_indexes WHERE source_id = source.source_id));
+
+-- name: embedding_fingerprint
+-- Changes whenever embedding_rows would: rows added or removed, sources
+-- re-indexed, renamed or deleted, the course trashed. Reads no vectors.
+SELECT
+  (SELECT count(*) || ':' || coalesce(max(window.rowid), 0)
+     FROM passage_windows AS window
+     JOIN chunks AS chunk ON chunk.chunk_id = window.chunk_id
+     JOIN sources AS source ON source.source_id = chunk.source_id
+    WHERE source.course_id = :course_id AND window.model = :model) AS windows,
+  (SELECT count(*) || ':' || coalesce(max(emb.rowid), 0)
+     FROM chunk_embeddings AS emb
+     JOIN chunks AS chunk ON chunk.chunk_id = emb.chunk_id
+     JOIN sources AS source ON source.source_id = chunk.source_id
+    WHERE source.course_id = :course_id AND emb.model = :model) AS legacy,
+  (SELECT group_concat(source.source_id || source.status || coalesce(idx.revision, ''))
+     FROM sources AS source
+     LEFT JOIN source_indexes AS idx ON idx.source_id = source.source_id
+    WHERE source.course_id = :course_id) AS sources,
+  (SELECT coalesce(deleted_at, '') FROM courses WHERE course_id = :course_id) AS deleted;
