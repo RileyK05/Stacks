@@ -72,6 +72,7 @@ class SyncReport:
     # Files and pages not taken, each {"name", "reason"}.
     skipped: list[dict[str, str]] = field(default_factory=list)
     assignments: int = 0
+    announcements: int = 0
     weeks: int = 0
     notes: list[str] = field(default_factory=list)
 
@@ -226,6 +227,46 @@ def _pages(
             )
         )
     return pages
+
+
+def _announcements(
+    client: CanvasClient, canvas_id: int, report: SyncReport
+) -> list[_Item]:
+    """Course announcements as Markdown sources: scope changes, errata and
+    review hints a professor posts outside the files and modules."""
+    try:
+        raw = list(
+            client.paginate(
+                f"courses/{canvas_id}/discussion_topics",
+                [("only_announcements", "true")],
+            )
+        )
+    except CanvasForbiddenError:
+        report.notes.append("Canvas does not show this account the announcements.")
+        return []
+    items: list[_Item] = []
+    for announcement in raw:
+        title = str(announcement.get("title") or "Announcement")
+        body = to_markdown(str(announcement.get("message") or ""), title=title)
+        if not body.strip():
+            continue
+        posted = str(announcement.get("posted_at") or "")
+        text = f"# {title}\n\nPosted: {posted}\n\n{body}" if posted else body
+        items.append(
+            _Item(
+                kind="announcement",
+                key=str(announcement["id"]),
+                version=str(announcement.get("updated_at") or posted),
+                name=f"Announcement - {_safe_name(title)}.md",
+                mime_type=_MARKDOWN,
+                source_type=SourceType.NOTES,
+                text=text,
+                locked=(
+                    "locked in Canvas" if announcement.get("locked_for_user") else None
+                ),
+            )
+        )
+    return items
 
 
 def _syllabus(course: Mapping[str, Any]) -> _Item | None:
@@ -556,6 +597,7 @@ def sync_course(
     modules = _modules(client, canvas_id)
     items = _files(client, canvas_id, modules, report)
     items += _pages(client, canvas_id, modules)
+    items += _announcements(client, canvas_id, report)
     syllabus = _syllabus(course)
     if syllabus is not None:
         items.append(syllabus)
@@ -570,6 +612,8 @@ def sync_course(
         )
         if source_id is not None:
             stored[(item.kind, item.key)] = source_id
+            if item.kind == "announcement":
+                report.announcements += 1
     tell("Downloading files", len(items), len(items))
 
     placed: dict[UUID, set[int]] = {}

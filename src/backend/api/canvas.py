@@ -65,6 +65,7 @@ class CanvasSyncResult(BaseModel):
     unchanged: int = 0
     skipped: list[CanvasSkipped] = Field(default_factory=list)
     assignments: int = 0
+    announcements: int = 0
     weeks: int = 0
     notes: list[str] = Field(default_factory=list)
     error: str | None = None

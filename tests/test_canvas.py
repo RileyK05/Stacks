@@ -71,6 +71,16 @@ class FakeCanvas:
             ),
             13: self._file(13, "campus-map.png", "image/png", b"\x89PNG not really"),
         }
+        self.announcements = [
+            {
+                "id": 9001,
+                "title": "Exam scope update",
+                "message": "<p>The midterm covers Week 2 only.</p>",
+                "posted_at": "2026-09-20T12:00:00Z",
+                "updated_at": "2026-09-20T12:00:00Z",
+                "locked_for_user": False,
+            }
+        ]
         self.pages = {
             "week-2-guide": {
                 "title": "Week 2 Guide",
@@ -278,6 +288,9 @@ class FakeCanvas:
         if api.startswith(f"courses/{COURSE}/files/"):
             file_id = int(api.rsplit("/", 1)[-1])
             return httpx.Response(200, json=self._meta(self.files[file_id]))
+        if api == f"courses/{COURSE}/discussion_topics":
+            assert url.params.get("only_announcements") == "true"
+            return httpx.Response(200, json=self.announcements)
         if api.startswith(f"courses/{COURSE}/pages/"):
             slug = api.rsplit("/", 1)[-1]
             return httpx.Response(200, json=self.pages[slug])
@@ -534,7 +547,11 @@ def test_a_sign_in_session_connects_where_tokens_are_off(
     service.wait()
     course_id = _linked_id()
     result = client.get(f"/courses/{course_id}/canvas").json()["last_result"]
-    assert (result["added"], result["assignments"]) == (4, 6)
+    assert (result["added"], result["assignments"], result["announcements"]) == (
+        5,
+        6,
+        1,
+    )
     on_canvas = [r for r in canvas.requests if r.url.host == "canvas.example.edu"]
     assert on_canvas and all("cookie" in r.headers for r in on_canvas[1:])
     assert not any("x-csrf-token" in r.headers for r in canvas.requests)
@@ -593,7 +610,8 @@ def test_linking_creates_the_course_and_syncs_it(
     state = client.get(f"/courses/{course_id}/canvas").json()
     assert state["linked"] and state["job"]["state"] == "done"
     result = state["last_result"]
-    assert (result["added"], result["assignments"], result["weeks"]) == (4, 6, 3)
+    assert (result["added"], result["assignments"], result["weeks"]) == (5, 6, 3)
+    assert result["announcements"] == 1
     assert result["skipped"] == [
         {"name": "campus-map.png", "reason": "not a file type Stacks reads"}
     ]
@@ -603,9 +621,11 @@ def test_linking_creates_the_course_and_syncs_it(
         "Week1_Overview.txt",
         "Ortega - Ports and Empire.txt",
         "Week 2 Guide.md",
+        "Announcement - Exam scope update.md",
         "HIST 210 syllabus (Canvas).md",
     }
     assert found["HIST 210 syllabus (Canvas).md"].source_type == "syllabus"
+    assert found["Announcement - Exam scope update.md"].source_type == "notes"
     assert all(source.status == "uploaded" for source in found.values())
     with connection() as conn:
         weeks = source_weeks.course_weeks(conn, course_id)
@@ -645,7 +665,7 @@ def test_a_second_sync_downloads_only_what_changed(
     first = canvas.downloads[:]
     second = _sync(client, course_id)
     assert canvas.downloads == first
-    assert (second["added"], second["updated"], second["unchanged"]) == (0, 0, 5)
+    assert (second["added"], second["updated"], second["unchanged"]) == (0, 0, 6)
 
     # The instructor fixes a typo; the student had set its week by hand.
     old = _sources(course_id)["Ortega - Ports and Empire.txt"]
@@ -899,7 +919,7 @@ def test_unlinking_keeps_what_was_synced(
     course_id = _linked_id()
     assert client.delete(f"/courses/{course_id}/canvas").status_code == 204
     assert client.get(f"/courses/{course_id}/canvas").json()["linked"] is False
-    assert len(_sources(course_id)) == 4 and len(_rows(course_id)) == 6
+    assert len(_sources(course_id)) == 5 and len(_rows(course_id)) == 6
     assert client.post(f"/courses/{course_id}/canvas/sync").status_code == 404
 
 
