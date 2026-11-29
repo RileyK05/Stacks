@@ -11,10 +11,17 @@ the student's view of the steps.
 
 Three properties are declared, not remembered by the loop:
 - `material`: the result carries uploaded course text, which is untrusted.
-  Once any has been read, `writes` tools are off for the rest of the turn,
-  so text in a file can never make the assistant add a deadline or a note.
-- `writes`: the tool changes something the student owns.
+  Once any has been read, `writes` tools only propose (permissions.py): the
+  student sees an approval card, so text in a file can never make the
+  assistant add a deadline or a note by itself.
+- `writes`: the tool changes something the student owns. Each has a
+  `describe` that words the call as an approval card and checks it, so a
+  bad call is an error for the model, not a broken card for the student.
 - `terminal`: the tool's result is the reply (the course tutor's answer).
+
+A tool can also return `navigate`, a page in the app to open (`open`, and
+`make` opening what it made): this is how the assistant works in the app's
+UI rather than only describing it.
 """
 
 from __future__ import annotations
@@ -28,9 +35,10 @@ from uuid import UUID
 
 from fastapi import BackgroundTasks
 from pydantic import ValidationError
+from src.backend.artifacts.content import KINDS as MATERIAL_KINDS
 from src.backend.assistant import repo
 from src.backend.assistant.handles import Handles, Passage
-from src.backend.common import assessments, sources_repo
+from src.backend.common import artifacts_repo, assessments, sources_repo
 from src.backend.common.db import connection
 from src.backend.common.embeddings_config import load_embedding_policy
 from src.backend.common.providers import ProviderChoice
@@ -47,6 +55,7 @@ SEARCH_PER_COURSE = 3
 SEARCH_TOTAL = 6
 MAX_SEARCH_COURSES = 6
 LIST_LIMIT = 12
+SELECTION_CHARS = 1200
 DUE_DEFAULT_DAYS = 14
 DUE_MAX_DAYS = 120
 PLAN_MAX_DAYS = 21
@@ -73,6 +82,16 @@ class CourseInfo:
 
 
 @dataclass(frozen=True)
+class MaterialInfo:
+    """A saved material (guide, quiz, flashcards…) in a course."""
+
+    course_id: UUID
+    artifact_id: UUID
+    title: str
+    kind: str
+
+
+@dataclass(frozen=True)
 class Call:
     tool: str
     ref: str = ""
@@ -95,6 +114,8 @@ class Observation:
     payload: dict[str, Any] = field(default_factory=dict)
     # Something the student owns changed (a note, a deadline).
     changed: str | None = None
+    # A page of the app to open: {"href": ..., "label": ...}.
+    navigate: dict[str, str] | None = None
 
 
 @dataclass
@@ -107,6 +128,8 @@ class ToolContext:
     bigger: bool = False
     # The course a terminal handoff chose, for the UI's progress line.
     progress: Callable[[str], None] = lambda _text: None
+    # Text the student selected on the page they asked from.
+    selection: str = ""
 
 
 @dataclass(frozen=True)
@@ -123,6 +146,9 @@ class Tool:
     # What the app tells the student the tool does (the summary is written
     # for the model, in handles and argument names).
     explain: str = ""
+    # For a `writes` tool: the call as an approval card says it. Raises
+    # ToolError for a call that could not run.
+    describe: Callable[[ToolContext, Call], str] | None = None
 
 
 class ToolError(ValueError):
@@ -264,7 +290,7 @@ def grades(ctx: ToolContext, call: Call) -> Observation:
     return Observation("\n".join(lines), f"{len(items)} graded items")
 
 
-def add_due(ctx: ToolContext, call: Call) -> Observation:
+def _parse_due(ctx: ToolContext, call: Call) -> tuple[CourseInfo, AssessmentCreate]:
     """`arg` is "title; YYYY-MM-DD; kind" (the kind is optional)."""
     course = _course(ctx, call.ref, required=True)
     assert course is not None
@@ -285,6 +311,20 @@ def add_due(ctx: ToolContext, call: Call) -> Observation:
         )
     except ValidationError as err:
         raise ToolError(f"not a valid deadline: {err.errors()[0]['msg']}") from err
+    return course, payload
+
+
+def describe_due(ctx: ToolContext, call: Call) -> str:
+    course, payload = _parse_due(ctx, call)
+    assert payload.due_date is not None
+    return (
+        f"Add “{payload.title}” ({payload.kind}) due {_day(payload.due_date)} "
+        f"to {course.name}"
+    )
+
+
+def add_due(ctx: ToolContext, call: Call) -> Observation:
+    course, payload = _parse_due(ctx, call)
     with connection() as conn:
         created = assessments.create_assessment(conn, course.course_id, payload)
         conn.commit()
@@ -513,7 +553,28 @@ def read(ctx: ToolContext, call: Call) -> Observation:
             + snippet(text, READ_CHARS),
             f"Read the start of {filename}",
         )
-    raise ToolError("read takes a passage (p1) or source (s1) handle")
+    material = ctx.handles.get(call.ref, "material")
+    if isinstance(material, MaterialInfo):
+        artifact = artifacts_repo.get_artifact(material.course_id, material.artifact_id)
+        if artifact is None:
+            raise ToolError(f"{call.ref} is no longer saved")
+        return Observation(
+            f"{call.ref.strip().lower()} {artifact.title} [{artifact.kind}]: "
+            + snippet(" ".join(_strings(artifact.content)), READ_CHARS),
+            f"Read {artifact.title}",
+        )
+    raise ToolError("read takes a passage (p1), source (s1) or material (m1) handle")
+
+
+def _strings(value: Any) -> list[str]:
+    """Every piece of text in a material's content, in order."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [text for item in value.values() for text in _strings(item)]
+    if isinstance(value, list):
+        return [text for item in value for text in _strings(item)]
+    return []
 
 
 def sources(ctx: ToolContext, call: Call) -> Observation:
@@ -602,10 +663,27 @@ def remember(ctx: ToolContext, call: Call) -> Observation:
     )
 
 
-def forget(ctx: ToolContext, call: Call) -> Observation:
-    note = ctx.handles.get(call.ref, "note")
+def describe_remember(ctx: ToolContext, call: Call) -> str:
+    course = _course(ctx, call.ref, required=False)
+    text = _one_line(call.arg)
+    if not text:
+        raise ToolError("say what to remember in arg")
+    return f"Remember: {text}" + (f" (for {course.name})" if course else "")
+
+
+def _note(ctx: ToolContext, ref: str) -> repo.Note:
+    note = ctx.handles.get(ref, "note")
     if not isinstance(note, repo.Note):
         raise ToolError("forget takes a note handle, like n1")
+    return note
+
+
+def describe_forget(ctx: ToolContext, call: Call) -> str:
+    return f"Forget: {_note(ctx, call.ref).text}"
+
+
+def forget(ctx: ToolContext, call: Call) -> Observation:
+    note = _note(ctx, call.ref)
     repo.delete_note(note.note_id)
     return Observation(
         f"deleted {call.ref.strip().lower()}",
@@ -617,20 +695,20 @@ def forget(ctx: ToolContext, call: Call) -> Observation:
 # --- the course tutor -------------------------------------------------------
 
 
-def tutor(ctx: ToolContext, call: Call) -> Observation:
-    """Hand the request to the course's own tutor: a grounded, cited answer,
-    or a quiz, study guide, mind map or flashcards that open in the course
-    workspace. Its answer is the reply, so no second model call restates it."""
+def _ask_tutor(ctx: ToolContext, course: CourseInfo, request: str) -> tuple[UUID, Any]:
+    """One turn of this thread's chat with the course's tutor. Text the
+    student selected on a page of this course goes with the request, so
+    "explain this" reaches the tutor with the "this"."""
     from fastapi import HTTPException
     from src.backend.api import conversations as course_chats
     from src.backend.common import conversations_repo
 
-    course = _course(ctx, call.ref, required=True)
-    assert course is not None
-    request = call.arg.strip()
-    if not request:
-        raise ToolError("say what to ask the course tutor in arg")
-    ctx.progress(f"Asking the {course.name} tutor…")
+    here = ctx.handles.get("here", "course")
+    if ctx.selection and isinstance(here, CourseInfo) and here == course:
+        request = (
+            f"{request}\n\nThe passage I selected:\n"
+            f'"{snippet(ctx.selection, SELECTION_CHARS)}"'
+        )
     conversation_id = repo.course_chat(ctx.thread_id, course.course_id)
     if conversation_id is None:
         created = conversations_repo.create(course.course_id, "From your assistant")
@@ -647,6 +725,20 @@ def tutor(ctx: ToolContext, call: Call) -> Observation:
         if err.status_code in (402, 503):
             raise
         raise ToolError(str(err.detail)) from err
+    return conversation_id, turn
+
+
+def tutor(ctx: ToolContext, call: Call) -> Observation:
+    """Hand the request to the course's own tutor: a grounded, cited answer,
+    or a quiz, study guide, mind map or flashcards that open in the course
+    workspace. Its answer is the reply, so no second model call restates it."""
+    course = _course(ctx, call.ref, required=True)
+    assert course is not None
+    request = call.arg.strip()
+    if not request:
+        raise ToolError("say what to ask the course tutor in arg")
+    ctx.progress(f"Asking the {course.name} tutor…")
+    conversation_id, turn = _ask_tutor(ctx, course, request)
     reply = turn.reply
     answer = reply.answer
     payload: dict[str, Any] = {
@@ -662,6 +754,164 @@ def tutor(ctx: ToolContext, call: Call) -> Observation:
         f"Asked the {course.name} tutor",
         reply=reply.text,
         payload=payload,
+    )
+
+
+# --- working in the app --------------------------------------------------------
+
+# A course page's parts, by the words a student (or model) uses for them.
+_COURSE_VIEWS: dict[str, tuple[str, str]] = {
+    "chat": ("", ""),
+    "tutor": ("", ""),
+    "sources": ("?tab=sources", "files"),
+    "files": ("?tab=sources", "files"),
+    "materials": ("?tab=artifacts", "saved materials"),
+    "saved": ("?tab=artifacts", "saved materials"),
+    "artifacts": ("?tab=artifacts", "saved materials"),
+    "deadlines": ("?tab=assessments", "deadlines and grades"),
+    "assessments": ("?tab=assessments", "deadlines and grades"),
+    "grades": ("?tab=assessments", "deadlines and grades"),
+    "memory": ("?tab=memory", "memory"),
+    "browser": ("?tab=browser", "browser"),
+    "progress": ("/progress", "progress"),
+}
+_APP_PAGES: dict[str, tuple[str, str]] = {
+    "home": ("/", "My courses"),
+    "courses": ("/", "My courses"),
+    "assistant": ("/assistant", "the Assistant"),
+    "settings": ("/settings", "Settings"),
+    "trash": ("/trash", "Trash"),
+}
+# The names the catalog teaches; the dictionaries also take synonyms.
+OPEN_PAGES = (
+    "sources|materials|deadlines|progress|memory, or with no ref home|settings|trash"
+)
+
+
+def _first_word(arg: str) -> str:
+    match = re.search(r"[a-z]+", arg.lower())
+    return match.group() if match else ""
+
+
+def open_page(ctx: ToolContext, call: Call) -> Observation:
+    """Open a page of the app for the student. Changes nothing, so it needs
+    no approval; after course text was read, the loop shows it as a link
+    instead of following it."""
+    ref = ctx.handles.resolve(call.ref)
+    word = _first_word(call.arg)
+    if not ref:
+        if word in _APP_PAGES:
+            href, label = _APP_PAGES[word]
+            return Observation(
+                f"opened {label}",
+                f"Opened {label}",
+                navigate={"href": href, "label": label},
+            )
+        raise ToolError(f"name a handle, or arg={'|'.join(_APP_PAGES)}")
+    kind = ctx.handles.kind_of(ref)
+    value = ctx.handles.get(ref, kind) if kind else None
+    if isinstance(value, CourseInfo):
+        suffix, part = _COURSE_VIEWS.get(word, ("", ""))
+        href = f"/courses/{value.course_id}{suffix}"
+        label = f"{value.name} {part}".strip() if part else value.name
+    elif kind == "source" and isinstance(value, tuple):
+        course_id, source_id, filename = value
+        href, label = f"/courses/{course_id}/sources/{source_id}", filename
+    elif isinstance(value, Passage):
+        href = (
+            f"/courses/{value.course_id}/sources/{value.source_id}"
+            f"?chunk={value.chunk_id}"
+        )
+        label = f"{value.filename} {value.label}".strip()
+    elif isinstance(value, MaterialInfo):
+        href = f"/courses/{value.course_id}/artifacts/{value.artifact_id}"
+        label = value.title
+    else:
+        raise ToolError("open takes a course, source, passage or material handle")
+    return Observation(
+        f"opened {ref}: {label}",
+        f"Opened {label}",
+        navigate={"href": href, "label": label},
+    )
+
+
+def materials(ctx: ToolContext, call: Call) -> Observation:
+    course = _course(ctx, call.ref, required=True)
+    assert course is not None
+    listed = [
+        a
+        for a in artifacts_repo.list_artifacts(course.course_id)
+        if a.kind in MATERIAL_KINDS
+    ]
+    if not listed:
+        return Observation(
+            f"{_ref_of(ctx, course)} has no saved materials yet; make can create one",
+            "No saved materials yet",
+        )
+    lines = []
+    for item in listed[:LIST_LIMIT]:
+        info = MaterialInfo(course.course_id, item.artifact_id, item.title, item.kind)
+        ref = ctx.handles.add("material", item.artifact_id, info)
+        lines.append(
+            f"{ref} {item.title} [{item.kind}] updated {_day(item.updated_at.date())}"
+        )
+    more = len(listed) - LIST_LIMIT
+    if more > 0:
+        lines.append(f"+{more} more")
+    return Observation("\n".join(lines), f"{len(listed)} saved materials")
+
+
+def describe_make(ctx: ToolContext, call: Call) -> str:
+    course = _course(ctx, call.ref, required=True)
+    assert course is not None
+    request = _one_line(call.arg)
+    if not request:
+        raise ToolError("say what to make in arg, like: a study guide on eigenvalues")
+    return f"Make {snippet(request, 120)} in {course.name}"
+
+
+def _save_first_item(course_id: UUID, message_id: UUID) -> MaterialInfo:
+    """Save the tutor's first workspace item as a material, through the
+    same path as the Save button, so its citations and history match."""
+    from fastapi import HTTPException
+    from src.backend.api import artifacts as artifacts_api
+
+    try:
+        saved = artifacts_api.save_from_message(
+            course_id, artifacts_api.FromMessage(message_id=message_id)
+        )
+    except HTTPException as err:
+        raise ToolError(f"could not save it: {err.detail}") from err
+    return MaterialInfo(course_id, UUID(saved.artifact_id), saved.title, saved.kind)
+
+
+def make(ctx: ToolContext, call: Call) -> Observation:
+    """Have the course tutor build a study guide, quiz, flashcards, slides
+    or mind map from the course material, save it, and open it."""
+    describe_make(ctx, call)
+    course = _course(ctx, call.ref, required=True)
+    assert course is not None
+    ctx.progress(f"The {course.name} tutor is making it…")
+    _, turn = _ask_tutor(ctx, course, _one_line(call.arg))
+    reply = turn.reply
+    answer = reply.answer
+    if answer is None or not answer.workspace or reply.no_match:
+        return Observation(
+            "the tutor made nothing to save; it said: " + snippet(reply.text, 300),
+            "Nothing to save",
+            ok=False,
+        )
+    saved = _save_first_item(course.course_id, UUID(reply.message_id))
+    ref = ctx.handles.add("material", saved.artifact_id, saved)
+    return Observation(
+        f"saved {ref}: {saved.title} [{saved.kind}] in {_ref_of(ctx, course)}, "
+        "and opened it for the student",
+        f"Made {saved.title}",
+        changed=f"Made “{saved.title}” in {course.name}",
+        navigate={
+            "href": f"/courses/{course.course_id}/artifacts/{saved.artifact_id}",
+            "label": saved.title,
+        },
     )
 
 
@@ -703,12 +953,12 @@ TOOLS: dict[str, Tool] = {
         ),
         Tool(
             "read",
-            "read(ref=passage|source)",
-            "more of a passage, or the start of a source",
+            "read(ref=passage|source|material)",
+            "more of a passage, the start of a source, or a saved material",
             read,
             "Reading…",
             material=True,
-            explain="Reads more of a passage or file it found.",
+            explain="Reads more of a passage, file or saved material.",
         ),
         Tool(
             "sources",
@@ -717,6 +967,22 @@ TOOLS: dict[str, Tool] = {
             sources,
             "Listing course files…",
             explain="Lists the files in a course.",
+        ),
+        Tool(
+            "materials",
+            "materials(ref=course)",
+            "the study guides, quizzes and flashcards saved in a course",
+            materials,
+            "Listing saved materials…",
+            explain="Lists the guides, quizzes and flashcards saved in a course.",
+        ),
+        Tool(
+            "open",
+            "open(ref=course|source|passage|material, arg=page?)",
+            f"open it in the app for the student; arg picks a page: {OPEN_PAGES}",
+            open_page,
+            "Opening it…",
+            explain="Opens a course, file, passage or material in the app for you.",
         ),
         Tool(
             "overview",
@@ -743,6 +1009,7 @@ TOOLS: dict[str, Tool] = {
             "Saving a note…",
             writes=True,
             explain="Keeps a goal or preference you tell it, in your notes.",
+            describe=describe_remember,
         ),
         Tool(
             "forget",
@@ -752,6 +1019,7 @@ TOOLS: dict[str, Tool] = {
             "Deleting a note…",
             writes=True,
             explain="Deletes one of its notes.",
+            describe=describe_forget,
         ),
         Tool(
             "add_due",
@@ -761,12 +1029,27 @@ TOOLS: dict[str, Tool] = {
             "Adding a deadline…",
             writes=True,
             explain="Adds a deadline you give it to a course.",
+            describe=describe_due,
+        ),
+        Tool(
+            "make",
+            "make(arg=request, ref=course)",
+            "build a study guide, quiz, flashcards, slides or mind map from "
+            "the course material, save it and open it",
+            make,
+            "Making it…",
+            writes=True,
+            explain=(
+                "Has the course tutor build a guide, quiz or flashcards from "
+                "your files, saves it, and opens it."
+            ),
+            describe=describe_make,
         ),
         Tool(
             "tutor",
             "tutor(arg=request, ref=course)",
             "the course's tutor answers from its material with citations, or "
-            "makes a quiz, study guide, flashcards or mind map. Ends the turn",
+            "quizzes the student in its chat. Ends the turn",
             tutor,
             "Asking the course tutor…",
             terminal=True,

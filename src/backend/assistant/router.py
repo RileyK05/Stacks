@@ -29,6 +29,25 @@ from src.backend.tutor.compose import Intent, classify_intent
 
 MAX_ROUTED = 2
 
+# "Make / create / save … a study guide (quiz, flashcards…)": something to
+# keep, so it goes to `make`, which saves it and opens it. "Quiz me on …"
+# is practice in the chat and stays with the tutor.
+_MAKE = re.compile(
+    r"\b(?:make|create|build|generate|write|draft|save|prepare)\b.{0,60}?"
+    r"\b(?:study\s+guide|guide|notes|summary\s+sheet|cheat\s*sheet|flash\s*cards?|"
+    r"quiz(?:zes)?|practice\s+(?:test|exam|questions)|mind\s*map|slides|deck)\b",
+    re.IGNORECASE | re.DOTALL,
+)
+# "Open / show me / take me to … progress (files, settings…)": a page of
+# the app, which `open` reaches with no model call at all.
+_OPEN = re.compile(
+    r"^\W*(?:please\s+)?(?:open|show\s+me|go\s+to|take\s+me\s+to|bring\s+up)\s+"
+    r"(?:my\s+|the\s+|this\s+course'?s?\s+)?"
+    r"(?P<page>progress|sources|files|materials|saved\s+materials|deadlines|grades|"
+    r"memory|settings|trash)\b",
+    re.IGNORECASE,
+)
+_APP_PAGES = frozenset({"settings", "trash"})
 _PLAN = re.compile(
     r"\b(?:study\s+plan|plan\s+(?:my|the|this|next|out)|schedule|timetable|"
     r"what\s+(?:should|do)\s+i\s+(?:study|work\s+on|focus\s+on|do\s+first)|"
@@ -113,7 +132,11 @@ def mentioned_course(
     return hits[0] if len(hits) == 1 else None
 
 
-def route(question: str, courses: list[tuple[str, CourseInfo]]) -> list[Call]:
+def route(
+    question: str, courses: list[tuple[str, CourseInfo]], here: str | None = None
+) -> list[Call]:
+    """`here` is the course of the page the student asked from: the course
+    a request means when it names none ("make flashcards from this")."""
     remembered = _REMEMBER.match(question)
     if remembered:
         # The student's own words, so this write is theirs, not something a
@@ -124,10 +147,20 @@ def route(question: str, courses: list[tuple[str, CourseInfo]]) -> list[Call]:
             fact = fact[0].upper() + fact[1:]
             course = mentioned_course(question, courses, named=True) or ""
             return [Call("remember", course, fact)]
+    opened = _OPEN.match(question)
+    if opened:
+        page = opened.group("page").split()[-1].lower()
+        if page in _APP_PAGES:
+            return [Call("open", "", page)]
+        target = mentioned_course(question, courses) or here
+        if target:
+            return [Call("open", target, page)]
     if not courses:
         return []
     calls: list[Call] = []
-    course = mentioned_course(question, courses) or ""
+    course = mentioned_course(question, courses) or here or ""
+    if course and _MAKE.search(question) and not _PLAN.search(question):
+        return [Call("make", course, question.strip())]
     if _PLAN.search(question):
         calls.append(Call("plan", course, _days(question, 7)))
     elif _DUE.search(question):

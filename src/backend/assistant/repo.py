@@ -152,6 +152,24 @@ def messages(conn: Connection, thread_id: UUID) -> list[ThreadMessage]:
     return [_message(row) for row in rows]
 
 
+def get_message(
+    conn: Connection, thread_id: UUID, message_id: UUID
+) -> ThreadMessage | None:
+    row = conn.execute(
+        get(_FILE, "get_message"), {"thread_id": thread_id, "message_id": message_id}
+    ).fetchone()
+    return _message(row) if row else None
+
+
+def set_payload(conn: Connection, message_id: UUID, payload: dict[str, Any]) -> None:
+    """Replace a message's payload (an approval card changed). Part of the
+    caller's transaction."""
+    conn.execute(
+        get(_FILE, "set_payload"),
+        {"message_id": message_id, "payload": json.dumps(payload, ensure_ascii=False)},
+    )
+
+
 def add_turn(
     conn: Connection,
     thread_id: UUID,
@@ -159,6 +177,7 @@ def add_turn(
     question: str,
     answer: str,
     payload: dict[str, Any],
+    question_payload: dict[str, Any] | None = None,
 ) -> tuple[ThreadMessage, ThreadMessage]:
     """Record one question and its reply and title an untitled thread from
     its first question. Part of the caller's transaction."""
@@ -169,7 +188,7 @@ def add_turn(
     )
     stored = []
     for offset, role, text, data in (
-        (0, "user", question, {}),
+        (0, "user", question, question_payload or {}),
         (1, "assistant", answer, payload),
     ):
         row = conn.execute(

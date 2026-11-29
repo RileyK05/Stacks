@@ -2,9 +2,16 @@
 
 Every turn starts with the same small briefing so most requests need no
 tool call at all: the student's notes, their courses (with the next
-deadline of each), the thread so far, and today's date. It is ordered from
-least to most likely to change (notes, courses, chat), so a local server's
-prompt cache reuses as much of it as possible between turns.
+deadline of each), where the student is in the app, the thread so far, and
+today's date. It is ordered from least to most likely to change (notes,
+courses, page, chat), so a local server's prompt cache reuses as much of it
+as possible between turns.
+
+The page is what makes the assistant work *in* the app: asked from a
+source with a paragraph selected, "make flashcards from this" needs no
+lookup, because `here` already names that source and its course, and the
+selection is in the briefing (inside the fence like any course text, since
+it came from a file).
 """
 
 from __future__ import annotations
@@ -19,8 +26,19 @@ from uuid import UUID
 
 from src.backend.assistant import repo
 from src.backend.assistant.handles import Handles, Passage
-from src.backend.assistant.tools import CourseInfo, snippet
-from src.backend.common import assessments, courses_repo, provider
+from src.backend.assistant.tools import (
+    SELECTION_CHARS,
+    CourseInfo,
+    MaterialInfo,
+    snippet,
+)
+from src.backend.common import (
+    artifacts_repo,
+    assessments,
+    courses_repo,
+    provider,
+    sources_repo,
+)
 from src.backend.common.db import connection
 from src.backend.common.prompt_registry import (
     grounded_prompt,
@@ -28,6 +46,7 @@ from src.backend.common.prompt_registry import (
     strip_fence_echo,
 )
 from src.backend.common.providers import ProviderChoice
+from src.backend.common.queries import get
 from src.backend.common.schemas.assessments import UpcomingAssessment
 
 logger = logging.getLogger(__name__)
@@ -43,7 +62,7 @@ CARRIED_PASSAGES = 12
 NEXT_DUE_DAYS = 60
 _SUMMARY_LOCK = Lock()
 _SUMMARIZING: set[UUID] = set()
-_HANDLE_CITE = re.compile(r"\[(?:[cspan]\d{1,3}(?:\s*,\s*)?)+\]")
+_HANDLE_CITE = re.compile(r"\[(?:[cspanm]\d{1,3}(?:\s*,\s*)?)+\]")
 
 
 def course_refs(handles: Handles) -> list[tuple[str, CourseInfo]]:
@@ -58,18 +77,141 @@ def course_refs(handles: Handles) -> list[tuple[str, CourseInfo]]:
 
 
 @dataclass(frozen=True)
+class Page:
+    """Where the student asked from: ids from the page's address, and text
+    they had selected. Every id is checked against the others before it is
+    used, so a stale or hand-edited address names nothing."""
+
+    course_id: UUID | None = None
+    source_id: UUID | None = None
+    chunk_id: UUID | None = None
+    artifact_id: UUID | None = None
+    view: str = ""
+    selection: str = ""
+
+
+@dataclass(frozen=True)
+class Place:
+    text: str = ""
+    selection: str = ""
+    label: str = ""
+
+
+def place(handles: Handles, page: Page | None) -> Place:
+    """Name the student's page with handles and point `here` at it."""
+    if page is None:
+        return Place()
+    parts: list[str] = []
+    labels: list[str] = []
+    course_ref = handles.ref_of("course", page.course_id) if page.course_id else None
+    course = handles.get(course_ref, "course") if course_ref else None
+    if isinstance(course, CourseInfo) and course_ref:
+        handles.set_here("course", course_ref)
+        parts.append(f"{course_ref} {course.name}")
+        labels.append(course.name)
+        if page.source_id is not None:
+            source = sources_repo.get_source(course.course_id, page.source_id)
+            if source is not None:
+                ref = handles.add(
+                    "source",
+                    source.source_id,
+                    (course.course_id, source.source_id, source.filename),
+                )
+                handles.set_here("source", ref)
+                parts.append(f"{ref} {source.filename}")
+                labels.append(source.filename)
+                if page.chunk_id is not None:
+                    _here_passage(
+                        handles,
+                        course,
+                        source.source_id,
+                        source.filename,
+                        page.chunk_id,
+                        parts,
+                    )
+        if page.artifact_id is not None:
+            artifact = artifacts_repo.get_artifact(course.course_id, page.artifact_id)
+            if artifact is not None:
+                info = MaterialInfo(
+                    course.course_id,
+                    artifact.artifact_id,
+                    artifact.title,
+                    artifact.kind,
+                )
+                ref = handles.add("material", artifact.artifact_id, info)
+                handles.set_here("material", ref)
+                parts.append(f"{ref} {artifact.title} [{artifact.kind}]")
+                labels.append(artifact.title)
+        if page.view and page.source_id is None and page.artifact_id is None:
+            parts.append(f"its {page.view} page")
+    elif page.view:
+        parts.append(f"the {page.view} page")
+        labels.append(page.view.capitalize())
+    selection = (
+        snippet(page.selection, SELECTION_CHARS) if page.selection.strip() else ""
+    )
+    if not parts:
+        return Place(selection=selection)
+    here = handles.resolve("here")
+    text = "The student is looking at: " + " › ".join(parts)
+    if here != "here":
+        text += f'. "here" means {here}.'
+    return Place(text=text, selection=selection, label=" › ".join(labels))
+
+
+def _here_passage(
+    handles: Handles,
+    course: CourseInfo,
+    source_id: UUID,
+    filename: str,
+    chunk_id: UUID,
+    parts: list[str],
+) -> None:
+    with connection() as conn:
+        row = conn.execute(
+            get("assistant", "here_passage"),
+            {
+                "chunk_id": chunk_id,
+                "source_id": source_id,
+                "course_id": course.course_id,
+            },
+        ).fetchone()
+    if row is None:
+        return
+    passage = Passage(
+        chunk_id=chunk_id,
+        course_id=course.course_id,
+        course_name=course.name,
+        source_id=source_id,
+        filename=filename,
+        label=f"passage {int(row['chunk_index']) + 1}",
+        text=snippet(row["text"], 400),
+    )
+    ref = handles.add("passage", chunk_id, passage)
+    handles.set_here("passage", ref)
+    parts.append(f"{ref} {passage.label}")
+
+
+@dataclass(frozen=True)
 class Briefing:
     """The data block every step of a turn reads."""
 
     notes: str
     courses: str
     conversation: str
+    place: Place = Place()
 
     def render(self) -> str:
         parts = [
             f"Notes about the student:\n{self.notes}",
             f"Courses:\n{self.courses}",
         ]
+        if self.place.text:
+            parts.append(self.place.text)
+        if self.place.selection:
+            parts.append(
+                f'Text the student selected on that page:\n"{self.place.selection}"'
+            )
         if self.conversation:
             parts.append(self.conversation)
         return "\n\n".join(parts)
@@ -188,12 +330,16 @@ def briefing(
     thread: repo.Thread,
     history: Sequence[repo.ThreadMessage],
     today: date,
+    page: Page | None = None,
 ) -> Briefing:
     seed_handles(handles, history)
+    notes = _notes_block(handles)
+    courses = _courses_block(handles, today)
     return Briefing(
-        notes=_notes_block(handles),
-        courses=_courses_block(handles, today),
+        notes=notes,
+        courses=courses,
         conversation=conversation_block(thread, history),
+        place=place(handles, page),
     )
 
 

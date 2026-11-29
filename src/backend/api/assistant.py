@@ -8,6 +8,7 @@ again; anything else the assistant says, including "I couldn't", is.
 
 from __future__ import annotations
 
+import re
 from datetime import date, datetime
 from typing import Any, Literal
 from uuid import UUID
@@ -17,8 +18,9 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from src.backend.api.conversations import ModelChoiceView
 from src.backend.api.streaming import stream_turn
-from src.backend.assistant import context, loop, repo
-from src.backend.assistant.tools import TOOLS
+from src.backend.assistant import context, loop, permissions, proposals, repo
+from src.backend.assistant.handles import Handles
+from src.backend.assistant.tools import TOOLS, ToolError
 from src.backend.common import (
     chat_stream,
     courses_repo,
@@ -82,6 +84,30 @@ class TutorHandoffView(BaseModel):
     model: str = ""
 
 
+class ActionCardView(BaseModel):
+    """An approval card: a change the assistant wants to make, waiting for
+    the student (or what became of it)."""
+
+    proposal_id: str
+    tool: str
+    title: str
+    arg: str
+    # Whether the student may edit `arg` before approving (the free-text
+    # part of the call: the note, the deadline line, the request).
+    editable: bool = True
+    status: Literal["pending", "running", "approved", "skipped", "failed"]
+    result: str = ""
+
+
+class NavigateView(BaseModel):
+    """A page of the app the reply opens. `auto` is false when course
+    material was read before it: then it is a link, not a jump."""
+
+    href: str
+    label: str
+    auto: bool = False
+
+
 class ThreadMessageView(BaseModel):
     message_id: str
     seq: int
@@ -93,6 +119,12 @@ class ThreadMessageView(BaseModel):
     changes: list[str] = Field(default_factory=list)
     tutor: TutorHandoffView | None = None
     usage: UsageView | None = None
+    proposals: list[ActionCardView] = Field(default_factory=list)
+    navigate: NavigateView | None = None
+    # For a student message: the page it was asked from, and the start of
+    # any text they had selected.
+    context: str | None = None
+    selection: str | None = None
 
 
 class ThreadView(ThreadSummaryView):
@@ -116,10 +148,34 @@ class ThreadUpdate(BaseModel):
     model_choice: ModelChoiceView | None = None
 
 
+class PageContextIn(BaseModel):
+    """Where in the app the message was sent from. Ids come from the page's
+    address; the backend checks each against the others."""
+
+    model_config = ConfigDict(extra="forbid")
+    course_id: UUID | None = None
+    source_id: UUID | None = None
+    chunk_id: UUID | None = None
+    artifact_id: UUID | None = None
+    view: str = Field(default="", max_length=40, pattern=r"^[a-z ]*$")
+    selection: str = Field(default="", max_length=4000)
+
+    def page(self) -> context.Page:
+        return context.Page(
+            course_id=self.course_id,
+            source_id=self.source_id,
+            chunk_id=self.chunk_id,
+            artifact_id=self.artifact_id,
+            view=self.view.strip(),
+            selection=self.selection,
+        )
+
+
 class SendAssistantMessage(BaseModel):
     model_config = ConfigDict(extra="forbid")
     text: str = Field(min_length=1, max_length=MESSAGE_MAX_LENGTH)
     bigger_model: bool = False
+    context: PageContextIn | None = None
 
     @field_validator("text")
     @classmethod
@@ -155,6 +211,26 @@ class ToolView(BaseModel):
     summary: str
     explain: str
     kind: Literal["reads", "material", "writes", "hands_off"]
+    # For a tool that changes things: what the student chose it may do.
+    permission: permissions.Policy | None = None
+
+
+class PermissionUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    policy: permissions.Policy
+
+
+class ProposalDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    decision: Literal["approve", "skip"]
+    # The student's edit of the card's text, for an approval.
+    arg: str | None = Field(default=None, max_length=MESSAGE_MAX_LENGTH)
+
+
+class ProposalDecisionView(BaseModel):
+    message: ThreadMessageView
+    changed: str | None = None
+    navigate: NavigateView | None = None
 
 
 class CapabilitiesView(BaseModel):
@@ -204,9 +280,22 @@ def _tutor_view(raw: Any) -> TutorHandoffView | None:
     )
 
 
+def _card_view(raw: dict[str, Any]) -> ActionCardView:
+    return ActionCardView(
+        proposal_id=str(raw.get("proposal_id", "")),
+        tool=str(raw.get("tool", "")),
+        title=str(raw.get("title", "")),
+        arg=str(raw.get("arg", "")),
+        editable=raw.get("tool") != "forget",
+        status=raw.get("status", "pending"),
+        result=str(raw.get("result", "")),
+    )
+
+
 def _message_view(message: repo.ThreadMessage) -> ThreadMessageView:
     payload = message.payload
     usage = payload.get("usage")
+    navigate = payload.get("navigate")
     return ThreadMessageView(
         message_id=str(message.message_id),
         seq=message.seq,
@@ -218,6 +307,16 @@ def _message_view(message: repo.ThreadMessage) -> ThreadMessageView:
         changes=[str(c) for c in payload.get("changes") or []],
         tutor=_tutor_view(payload.get("tutor")),
         usage=UsageView.model_validate(usage) if isinstance(usage, dict) else None,
+        proposals=[
+            _card_view(p) for p in payload.get("proposals") or [] if isinstance(p, dict)
+        ],
+        navigate=(
+            NavigateView.model_validate(navigate)
+            if isinstance(navigate, dict)
+            else None
+        ),
+        context=payload.get("context") or None,
+        selection=payload.get("selection") or None,
     )
 
 
@@ -306,6 +405,7 @@ def send_message(
             today=date.today(),
             background=background,
             bigger=payload.bigger_model,
+            page=payload.context.page() if payload.context else None,
         )
     except provider.ProviderUnavailableError as err:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(err)) from err
@@ -319,6 +419,7 @@ def send_message(
             question=payload.text.strip(),
             answer=result.text,
             payload=result.payload,
+            question_payload=result.asked,
         )
         conn.commit()
         updated = repo.load_thread(conn, thread_id)
@@ -343,6 +444,164 @@ async def stream_message(
         lambda: send_message(thread_id, payload, background),
         background,
         failure="The assistant could not finish that. Try again.",
+    )
+
+
+# --- the page a message is sent from -------------------------------------------
+
+
+class PlaceView(BaseModel):
+    label: str
+
+
+@router.get("/place", response_model=PlaceView)
+def describe_place(
+    course_id: UUID | None = None,
+    source_id: UUID | None = None,
+    chunk_id: UUID | None = None,
+    artifact_id: UUID | None = None,
+    view: str = "",
+) -> PlaceView:
+    """The page as the side panel's chip names it, read the same way the
+    assistant's briefing reads it, so the chip never promises a page the
+    assistant will not see."""
+    page = PageContextIn(
+        course_id=course_id,
+        source_id=source_id,
+        chunk_id=chunk_id,
+        artifact_id=artifact_id,
+        view=view if re.fullmatch(r"[a-z ]{0,40}", view) else "",
+    ).page()
+    handles = Handles()
+    context.seed_handles(handles, [])
+    return PlaceView(label=context.place(handles, page).label)
+
+
+# --- approval cards -------------------------------------------------------------
+
+
+def _claim(
+    thread_id: UUID, message_id: UUID, proposal_id: str, status_to: str
+) -> tuple[repo.ThreadMessage, dict[str, Any]]:
+    """Move a pending card to `status_to` in one short transaction, so a
+    double click (or two windows) can never run the same change twice."""
+    with connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        found = proposals.locate(
+            repo.get_message(conn, thread_id, message_id), proposal_id
+        )
+        if found is None:
+            conn.rollback()
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "card not found")
+        if found.proposal.get("status") != "pending":
+            conn.rollback()
+            raise HTTPException(
+                status.HTTP_409_CONFLICT, "this card was already decided"
+            )
+        payload = found.message.payload
+        claimed = {**found.proposal, "status": status_to}
+        payload["proposals"][found.index] = claimed
+        repo.set_payload(conn, message_id, payload)
+        conn.commit()
+    return found.message, claimed
+
+
+def _settle(
+    thread_id: UUID,
+    message_id: UUID,
+    proposal_id: str,
+    update: dict[str, Any],
+    changed: str | None,
+) -> repo.ThreadMessage:
+    with connection() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        message = repo.get_message(conn, thread_id, message_id)
+        found = proposals.locate(message, proposal_id)
+        assert found is not None and message is not None
+        payload = message.payload
+        payload["proposals"][found.index] = {**found.proposal, **update}
+        if changed:
+            payload["changes"] = [*(payload.get("changes") or []), changed]
+        repo.set_payload(conn, message_id, payload)
+        conn.commit()
+        stored = repo.get_message(conn, thread_id, message_id)
+    assert stored is not None
+    return stored
+
+
+@router.post(
+    "/threads/{thread_id}/messages/{message_id}/proposals/{proposal_id}",
+    response_model=ProposalDecisionView,
+)
+def decide_proposal(
+    thread_id: UUID,
+    message_id: UUID,
+    proposal_id: str,
+    payload: ProposalDecision,
+    background: BackgroundTasks,
+) -> ProposalDecisionView:
+    """Approve (with the student's edit) or skip an approval card. The
+    approval is the student's own instruction, so it runs whatever the
+    turn had read; a provider outage puts the card back to pending."""
+    thread = _require_thread(thread_id)
+    if payload.decision == "skip":
+        _claim(thread_id, message_id, proposal_id, "skipped")
+        with connection() as conn:
+            skipped = repo.get_message(conn, thread_id, message_id)
+        assert skipped is not None
+        return ProposalDecisionView(message=_message_view(skipped))
+    arg = payload.arg.strip() if payload.arg is not None else None
+    _, claimed = _claim(thread_id, message_id, proposal_id, "running")
+    try:
+        observation = proposals.run(
+            claimed, thread=thread, arg=arg, background=background
+        )
+    except ToolError as err:
+        stored = _settle(
+            thread_id,
+            message_id,
+            proposal_id,
+            {"status": "failed", "result": str(err)},
+            None,
+        )
+        return ProposalDecisionView(message=_message_view(stored))
+    except (provider.ProviderUnavailableError, usage_repo.BudgetExceededError) as err:
+        _settle(thread_id, message_id, proposal_id, {"status": "pending"}, None)
+        code = (
+            status.HTTP_402_PAYMENT_REQUIRED
+            if isinstance(err, usage_repo.BudgetExceededError)
+            else status.HTTP_503_SERVICE_UNAVAILABLE
+        )
+        raise HTTPException(code, str(err)) from err
+    except HTTPException:
+        _settle(thread_id, message_id, proposal_id, {"status": "pending"}, None)
+        raise
+    except Exception:
+        _settle(
+            thread_id,
+            message_id,
+            proposal_id,
+            {
+                "status": "failed",
+                "result": "Something went wrong; nothing was changed.",
+            },
+            None,
+        )
+        raise
+    update: dict[str, Any] = {
+        "status": "approved" if observation.ok else "failed",
+        "result": observation.summary,
+    }
+    if arg is not None:
+        update["arg"] = arg
+    stored = _settle(thread_id, message_id, proposal_id, update, observation.changed)
+    navigate = (
+        NavigateView(**observation.navigate, auto=True)
+        if observation.navigate is not None
+        else None
+    )
+    return ProposalDecisionView(
+        message=_message_view(stored), changed=observation.changed, navigate=navigate
     )
 
 
@@ -403,6 +662,7 @@ def capabilities() -> CapabilitiesView:
             return "writes"
         return "material" if tool.material else "reads"
 
+    chosen = permissions.policies()
     return CapabilitiesView(
         tools=[
             ToolView(
@@ -411,6 +671,7 @@ def capabilities() -> CapabilitiesView:
                 summary=t.summary,
                 explain=t.explain,
                 kind=kind(t.name),
+                permission=chosen.get(t.name) if t.writes else None,
             )
             for t in TOOLS.values()
         ],
@@ -418,3 +679,16 @@ def capabilities() -> CapabilitiesView:
         max_calls_per_step=loop.MAX_CALLS_PER_STEP,
         max_notes=repo.MAX_NOTES,
     )
+
+
+@router.put("/permissions/{tool}", response_model=CapabilitiesView)
+def set_permission(tool: str, payload: PermissionUpdate) -> CapabilitiesView:
+    """What one tool that changes things may do: on its own, after asking,
+    or never."""
+    try:
+        permissions.set_policy(tool, payload.policy)
+    except KeyError as err:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND, "no such tool that changes things"
+        ) from err
+    return capabilities()

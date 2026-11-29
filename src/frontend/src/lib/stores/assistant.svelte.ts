@@ -2,12 +2,15 @@ import { api } from '$lib/api/client';
 import { ApiError } from '$lib/api/errors';
 import type { components } from '$lib/api/schema';
 import { chatEvents } from '$lib/stores/chat.svelte';
+import type { PageContext } from '$lib/utils/assistant';
 
 export type ThreadSummary = components['schemas']['ThreadSummaryView'];
 export type ThreadMessage = components['schemas']['ThreadMessageView'];
 export type AssistantNote = components['schemas']['NoteView'];
 export type Capabilities = components['schemas']['CapabilitiesView'];
 type ThreadTurn = components['schemas']['ThreadTurnView'];
+export type Proposal = components['schemas']['ActionCardView'];
+export type Navigate = components['schemas']['NavigateView'];
 type Citation = components['schemas']['CitationView'];
 
 type AssistantEvent =
@@ -28,16 +31,39 @@ export interface AssistantTurn {
   showSteps: boolean;
   /** A course tutor's citations, loaded when the reply came from one. */
   tutorCitations: Citation[];
+  /** The page it was asked from, sent with the message (and a retry). */
+  context: PageContext | null;
+  /** That page as the question bubble names it, and the selected text. */
+  where: string;
+  selection: string;
+  /** Approval cards being decided right now. */
+  deciding: string[];
 }
 
-function emptyTurn(question: string): AssistantTurn {
-  return { question, reply: null, activity: [], stopped: false, error: null, showSteps: false, tutorCitations: [] };
+function emptyTurn(question: string, context: PageContext | null = null, where = ''): AssistantTurn {
+  return {
+    question,
+    reply: null,
+    activity: [],
+    stopped: false,
+    error: null,
+    showSteps: false,
+    tutorCitations: [],
+    context,
+    where,
+    selection: context?.selection ?? '',
+    deciding: []
+  };
 }
 
 function turnsFrom(messages: ThreadMessage[]): AssistantTurn[] {
   const turns: AssistantTurn[] = [];
   for (const message of messages) {
-    if (message.role === 'user') turns.push(emptyTurn(message.text));
+    if (message.role === 'user') {
+      const turn = emptyTurn(message.text, null, message.context ?? '');
+      turn.selection = message.selection ?? '';
+      turns.push(turn);
+    }
     else if (turns.length > 0) turns[turns.length - 1].reply = message;
   }
   for (const turn of turns) if (!turn.reply) turn.error = new Error('This message never got a reply.');
@@ -58,6 +84,8 @@ export class AssistantChats {
   private openRequest = 0;
   private creating: Promise<string> | null = null;
   private requests = new Map<AssistantTurn, AbortController>();
+  /** Called when a reply (or an approved card) opens a page of the app. */
+  onNavigate: ((target: Navigate) => void) | null = null;
 
   get sending(): boolean {
     return this.turns.some((turn) => turn.reply === null && !turn.error && !turn.stopped);
@@ -141,9 +169,9 @@ export class AssistantChats {
     this.threads = [summary, ...rest].sort((a, b) => (a.updated_at < b.updated_at ? 1 : a.updated_at > b.updated_at ? -1 : 0));
   }
 
-  async send(text: string): Promise<AssistantTurn> {
+  async send(text: string, context: PageContext | null = null, where = ''): Promise<AssistantTurn> {
     this.error = null;
-    this.turns = [...this.turns, emptyTurn(text)];
+    this.turns = [...this.turns, emptyTurn(text, context, where)];
     return this.run(this.turns[this.turns.length - 1]);
   }
 
@@ -171,7 +199,11 @@ export class AssistantChats {
       controller.signal.throwIfAborted();
       const { data, error } = await api.POST('/assistant/threads/{thread_id}/messages/stream', {
         params: { path: { thread_id: threadId } },
-        body: { text: turn.question, bigger_model: false },
+        body: {
+          text: turn.question,
+          bigger_model: false,
+          context: turn.context ? { view: '', selection: '', ...turn.context } : null
+        },
         parseAs: 'stream',
         signal: controller.signal
       });
@@ -187,8 +219,10 @@ export class AssistantChats {
       if (!result) throw new Error('The reply stream ended before the reply was saved.');
       turn.reply = result.reply;
       this.upsert(result.thread);
+      if (result.question.context) turn.where = result.question.context;
       if ((result.reply.changes ?? []).length > 0) void this.refreshNotes();
       if (result.reply.tutor?.trace_id) void this.loadTutorCitations(turn);
+      if (result.reply.navigate?.auto) this.onNavigate?.(result.reply.navigate);
     } catch (caught) {
       if (controller.signal.aborted) turn.stopped = true;
       else turn.error = caught;
@@ -196,6 +230,37 @@ export class AssistantChats {
       if (this.requests.get(turn) === controller) this.requests.delete(turn);
     }
     return turn;
+  }
+
+  /** Approve (with the student's edit) or skip an approval card. */
+  async decide(turn: AssistantTurn, proposal: Proposal, decision: 'approve' | 'skip', arg?: string): Promise<void> {
+    const reply = turn.reply;
+    if (!reply || turn.deciding.includes(proposal.proposal_id) || !this.activeId) return;
+    turn.deciding = [...turn.deciding, proposal.proposal_id];
+    try {
+      const { data, error } = await api.POST(
+        '/assistant/threads/{thread_id}/messages/{message_id}/proposals/{proposal_id}',
+        {
+          params: { path: { thread_id: this.activeId, message_id: reply.message_id, proposal_id: proposal.proposal_id } },
+          body: { decision, arg: decision === 'approve' && arg !== undefined && arg !== proposal.arg ? arg : null }
+        }
+      );
+      if (error || !data) throw error ?? new Error('unexpected empty response');
+      turn.reply = data.message;
+      if (data.changed) void this.refreshNotes();
+      if (data.navigate) this.onNavigate?.(data.navigate);
+    } finally {
+      turn.deciding = turn.deciding.filter((id) => id !== proposal.proposal_id);
+    }
+  }
+
+  async setPermission(tool: string, policy: 'auto' | 'ask' | 'off'): Promise<void> {
+    const { data, error } = await api.PUT('/assistant/permissions/{tool}', {
+      params: { path: { tool } },
+      body: { policy }
+    });
+    if (error || !data) throw error ?? new Error('unexpected empty response');
+    this.capabilities = data;
   }
 
   async loadTutorCitations(turn: AssistantTurn): Promise<void> {

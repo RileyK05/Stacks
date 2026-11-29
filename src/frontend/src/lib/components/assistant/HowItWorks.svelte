@@ -1,10 +1,25 @@
 <script lang="ts">
   import Icon from '$lib/components/Icon.svelte';
-  import type { Capabilities } from '$lib/stores/assistant.svelte';
-  import { KIND_TEXT, toolIcon, toolName, type ToolKind } from '$lib/utils/assistant';
+  import type { AssistantChats } from '$lib/stores/assistant.svelte';
+  import { toast } from '$lib/stores/toast.svelte';
+  import { KIND_TEXT, PERMISSION_TEXT, toolIcon, toolName, type Permission, type ToolKind } from '$lib/utils/assistant';
 
-  let { capabilities }: { capabilities: Capabilities | null } = $props();
+  let { chats }: { chats: AssistantChats } = $props();
+  let capabilities = $derived(chats.capabilities);
   let open = $state(false);
+  let saving = $state<string | null>(null);
+  let writers = $derived((capabilities?.tools ?? []).filter((t) => t.permission));
+
+  async function choose(tool: string, policy: Permission) {
+    saving = tool;
+    try {
+      await chats.setPermission(tool, policy);
+    } catch {
+      toast('Could not save that setting.', 'error');
+    } finally {
+      saving = null;
+    }
+  }
 
   const order: ToolKind[] = ['reads', 'material', 'writes', 'hands_off'];
   let groups = $derived(
@@ -23,6 +38,30 @@
   <p class="mt-1 text-xs leading-relaxed text-muted">
     It plans a reply in a few small steps, using tools on your own data. Every reply shows which tools it used.
   </p>
+
+  {#if writers.length > 0}
+    <h3 class="mt-4 text-[11px] font-semibold uppercase tracking-wide text-subtle">What it may change</h3>
+    <ul class="mt-1.5 flex flex-col gap-1.5">
+      {#each writers as tool (tool.name)}
+        <li class="flex items-center gap-2 text-xs">
+          <Icon name={toolIcon(tool.name)} class="h-3.5 w-3.5 shrink-0 text-subtle" />
+          <label for={`permission-${tool.name}`} class="min-w-0 flex-1 truncate font-medium text-fg-soft" title={tool.explain}>{toolName(tool.name)}</label>
+          <select
+            id={`permission-${tool.name}`}
+            value={tool.permission}
+            disabled={saving === tool.name}
+            onchange={(event) => choose(tool.name, (event.currentTarget as HTMLSelectElement).value as Permission)}
+            class="rounded-md border border-line bg-surface px-1.5 py-1 text-xs text-fg focus:border-accent focus:outline-none disabled:opacity-60"
+          >
+            {#each Object.entries(PERMISSION_TEXT) as [value, label] (value)}
+              <option {value}>{label}</option>
+            {/each}
+          </select>
+        </li>
+      {/each}
+    </ul>
+    <p class="mt-1.5 text-xs leading-relaxed text-subtle">After it reads your course files, it always asks first: text in a file can suggest a change, never make one.</p>
+  {/if}
 
   {#if open && capabilities}
     <ol class="mt-3 flex flex-col gap-2 text-xs leading-relaxed text-muted">

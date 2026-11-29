@@ -105,3 +105,20 @@ LIMIT 4;
 
 -- name: course_overview
 SELECT summary, key_concepts FROM course_memories WHERE course_id = :course_id;
+
+-- name: here_passage
+-- The passage open on the student's page, checked against its source and
+-- course so a stale or edited address names nothing.
+SELECT chunk.text, chunk.chunk_index, source.filename
+FROM chunks AS chunk
+JOIN sources AS source ON source.source_id = chunk.source_id
+WHERE chunk.chunk_id = :chunk_id AND chunk.source_id = :source_id
+  AND source.course_id = :course_id;
+
+-- name: get_message
+SELECT message_id, thread_id, seq, role, text, payload, created_at
+FROM assistant_messages
+WHERE thread_id = :thread_id AND message_id = :message_id;
+
+-- name: set_payload
+UPDATE assistant_messages SET payload = :payload WHERE message_id = :message_id;

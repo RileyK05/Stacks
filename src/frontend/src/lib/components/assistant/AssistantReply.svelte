@@ -1,10 +1,17 @@
 <script lang="ts">
   import Icon from '$lib/components/Icon.svelte';
   import RichText from '$lib/components/RichText.svelte';
-  import type { AssistantTurn } from '$lib/stores/assistant.svelte';
+  import ProposalCard from '$lib/components/assistant/ProposalCard.svelte';
+  import type { AssistantTurn, Proposal } from '$lib/stores/assistant.svelte';
   import { stepLine, toolIcon, usageLine } from '$lib/utils/assistant';
 
-  let { turn }: { turn: AssistantTurn } = $props();
+  let {
+    turn,
+    ondecide
+  }: {
+    turn: AssistantTurn;
+    ondecide?: (proposal: Proposal, decision: 'approve' | 'skip', arg?: string) => void;
+  } = $props();
 
   let reply = $derived(turn.reply);
   let tutor = $derived(reply?.tutor ?? null);
@@ -14,6 +21,8 @@
   let sources = $derived(reply?.sources ?? []);
   let steps = $derived(reply?.steps ?? []);
   let workspace = $derived(tutor?.workspace_titles ?? []);
+  let proposals = $derived(reply?.proposals ?? []);
+  let navigate = $derived(reply?.navigate ?? null);
 </script>
 
 {#if reply}
@@ -31,6 +40,28 @@
       </p>
     {:else}
       <RichText text={reply.text} sources={tutor ? turn.tutorCitations : sources} class="text-[15px] prose-p:leading-relaxed" />
+    {/if}
+
+    {#if proposals.length > 0}
+      <div class="flex flex-col gap-2">
+        {#each proposals as proposal (proposal.proposal_id)}
+          <ProposalCard
+            {proposal}
+            busy={turn.deciding.includes(proposal.proposal_id)}
+            ondecide={(decision, arg) => ondecide?.(proposal, decision, arg)}
+          />
+        {/each}
+      </div>
+    {/if}
+
+    {#if navigate}
+      <a
+        href={navigate.href}
+        class="inline-flex items-center gap-2 self-start rounded-lg border border-line bg-surface px-2.5 py-1.5 text-xs font-medium text-fg-soft shadow-card hover:border-accent-line hover:text-fg"
+      >
+        <Icon name={navigate.auto ? 'check' : 'arrow-right'} class="h-3.5 w-3.5 text-accent-text" />
+        {navigate.auto ? 'Opened' : 'Open'} {navigate.label}
+      </a>
     {/if}
 
     {#if changes.length > 0}

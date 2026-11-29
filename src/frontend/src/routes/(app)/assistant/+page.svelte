@@ -6,22 +6,37 @@
   import Icon from '$lib/components/Icon.svelte';
   import Skeleton from '$lib/components/Skeleton.svelte';
   import Spinner from '$lib/components/Spinner.svelte';
-  import AssistantReply from '$lib/components/assistant/AssistantReply.svelte';
+  import { goto } from '$app/navigation';
+  import AssistantExchange from '$lib/components/assistant/AssistantExchange.svelte';
   import ComingUp from '$lib/components/assistant/ComingUp.svelte';
   import HowItWorks from '$lib/components/assistant/HowItWorks.svelte';
   import NotesPanel from '$lib/components/assistant/NotesPanel.svelte';
-  import { AssistantChats, type AssistantTurn } from '$lib/stores/assistant.svelte';
+  import { AssistantChats } from '$lib/stores/assistant.svelte';
+  import { dock } from '$lib/stores/assistantDock.svelte';
   import { confirmDialog } from '$lib/stores/confirm.svelte';
   import { toast } from '$lib/stores/toast.svelte';
   import { STARTERS } from '$lib/utils/assistant';
 
   const MAX_LENGTH = 2000;
   const chats = new AssistantChats();
+  // A reply that opens a page (a material it made, a file it found) moves
+  // there, and the chat carries on in the side panel beside it.
+  chats.onNavigate = (target) => {
+    void dock.adopt(chats.activeId);
+    void goto(target.href);
+  };
   let message = $state('');
   let input = $state<HTMLTextAreaElement | null>(null);
   let end = $state<HTMLElement | null>(null);
   let notice = $state('');
   let loadError = $state<unknown>(null);
+  let threadFilter = $state('');
+
+  const filteredThreads = $derived(
+    chats.threads.filter((thread) =>
+      (thread.title || 'New chat').toLowerCase().includes(threadFilter.trim().toLowerCase())
+    )
+  );
 
   onMount(() => {
     void (async () => {
@@ -95,10 +110,16 @@
     input.style.height = `${Math.min(input.scrollHeight, 200)}px`;
   }
 
-  async function retry(turn: AssistantTurn) {
-    void scrollToEnd();
-    await chats.retry(turn);
-  }
+  $effect(() => {
+    if (!dock.draft) return;
+    const draft = dock.takeDraft();
+    if (!draft) return;
+    message = draft;
+    void tick().then(() => {
+      resize();
+      input?.focus();
+    });
+  });
 
   async function removeThread(threadId: string, title: string) {
     const ok = await confirmDialog({
@@ -132,12 +153,30 @@
     >
       <Icon name="square-pen" class="h-4 w-4 text-accent-text" /> New chat
     </button>
+    {#if chats.threads.length > 0}
+      <div class="relative">
+        <Icon name="search" class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-subtle" />
+        <label for="assistant-thread-filter" class="sr-only">Find an assistant chat</label>
+        <input
+          id="assistant-thread-filter"
+          bind:value={threadFilter}
+          type="text"
+          aria-label="Find an assistant chat"
+          placeholder="Find a chat…"
+          class="h-8 w-full rounded-lg border border-line bg-surface pl-8 pr-2.5 text-[12px] text-fg placeholder:text-subtle focus:border-accent focus:outline-none"
+        />
+      </div>
+    {/if}
     {#if chats.listLoading}
       <Skeleton class="h-8 w-full rounded-lg" />
       <Skeleton class="h-8 w-full rounded-lg" />
-    {:else if chats.threads.length > 0}
+    {:else if chats.threads.length === 0}
+      <p class="px-1 text-[12px] leading-relaxed text-subtle">Your assistant chats appear here.</p>
+    {:else if filteredThreads.length === 0}
+      <p class="px-2 py-2 text-[12px] text-muted">No chats match “{threadFilter}”.</p>
+    {:else}
       <nav class="flex flex-col gap-0.5 overflow-y-auto" aria-label="Assistant chats">
-        {#each chats.threads as thread (thread.thread_id)}
+        {#each filteredThreads as thread (thread.thread_id)}
           {@const active = thread.thread_id === chats.activeId}
           <div class={`group flex items-center rounded-lg ${active ? 'bg-surface shadow-card ring-1 ring-line' : 'hover:bg-surface-2'}`}>
             <button
@@ -200,46 +239,7 @@
     {:else}
       <div class="flex flex-col gap-8">
         {#each chats.turns as turn (turn)}
-          <article class="flex animate-rise flex-col gap-4">
-            <div class="flex justify-end">
-              <p class="max-w-[85%] whitespace-pre-wrap rounded-2xl rounded-tr-md bg-accent-soft px-4 py-2.5 text-[15px] leading-relaxed text-fg [overflow-wrap:anywhere]">{turn.question}</p>
-            </div>
-            <div class="flex gap-3">
-              <span class="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-accent text-on-accent shadow-card" aria-hidden="true">
-                <Icon name="sparkles" class="h-4 w-4" />
-              </span>
-              {#if turn.error || turn.stopped}
-                <div class="flex flex-col items-start gap-2">
-                  {#if turn.stopped}<p class="text-sm text-muted" role="status">Reply stopped.</p>{:else}<ErrorBanner error={turn.error} />{/if}
-                  <button
-                    type="button"
-                    onclick={() => retry(turn)}
-                    disabled={chats.sending}
-                    class="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-muted hover:bg-surface-2 hover:text-fg disabled:opacity-50"
-                  >
-                    <Icon name="rotate-ccw" class="h-3.5 w-3.5" /> Try again
-                  </button>
-                </div>
-              {:else if turn.reply === null}
-                <div class="flex flex-col gap-1.5 py-1" role="status" aria-live="polite">
-                  {#each turn.activity as line, index (index)}
-                    {@const current = index === turn.activity.length - 1}
-                    <p class={`flex items-center gap-2 text-sm ${current ? 'text-muted' : 'text-subtle'}`}>
-                      {#if current}<Spinner class="h-3.5 w-3.5" />{:else}<Icon name="check" class="h-3.5 w-3.5" />{/if}
-                      {line}
-                    </p>
-                  {/each}
-                  <button
-                    type="button"
-                    onclick={() => chats.stop(turn)}
-                    class="self-start rounded-lg px-2 py-1 text-xs font-medium text-muted hover:bg-surface-2 hover:text-fg"
-                  >Stop</button>
-                </div>
-              {:else}
-                <AssistantReply {turn} />
-              {/if}
-            </div>
-          </article>
+          <AssistantExchange {turn} {chats} onretry={() => void scrollToEnd()} />
         {/each}
       </div>
     {/if}
@@ -280,6 +280,6 @@
   <aside class="flex flex-col gap-4 lg:col-span-2 xl:col-span-1 xl:sticky xl:top-5 xl:self-start">
     <ComingUp onask={send} />
     <NotesPanel {chats} />
-    <HowItWorks capabilities={chats.capabilities} />
+    <HowItWorks {chats} />
   </aside>
 </div>
