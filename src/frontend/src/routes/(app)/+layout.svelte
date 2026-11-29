@@ -1,7 +1,14 @@
 <script lang="ts">
+  import { onMount, tick } from 'svelte';
   import { fade, fly } from 'svelte/transition';
   import { page } from '$app/state';
+  import CommandPalette from '$lib/components/CommandPalette.svelte';
   import Icon, { type IconName } from '$lib/components/Icon.svelte';
+  import Monogram from '$lib/components/Monogram.svelte';
+  import AssistantDock from '$lib/components/assistant/AssistantDock.svelte';
+  import { dock } from '$lib/stores/assistantDock.svelte';
+  import { commandPalette } from '$lib/stores/command.svelte';
+  import { recentCourses } from '$lib/stores/recentCourses.svelte';
   import { currentTheme, toggleTheme } from '$lib/stores/theme.svelte';
   import { toast } from '$lib/stores/toast.svelte';
   import { showCompanion } from '$lib/utils/companion';
@@ -16,6 +23,52 @@
   );
   let drawerOpen = $state(false);
   let openingCompanion = $state(false);
+  // The full Assistant page is the assistant; everywhere else it is a panel.
+  let onAssistantPage = $derived(page.route.id === '/(app)/assistant');
+  let docked = $derived(dock.open && !onAssistantPage);
+  let dockPanel = $state<{ focus: () => void } | null>(null);
+
+  onMount(() => {
+    dock.restore();
+    // `selectionchange` alone can miss the end of a multi-click selection,
+    // so the end of a drag or a shift+arrow also reads it.
+    const track = () => dock.trackSelection();
+    const events = ['selectionchange', 'mouseup', 'keyup'] as const;
+    for (const name of events) document.addEventListener(name, track);
+    return () => {
+      for (const name of events) document.removeEventListener(name, track);
+    };
+  });
+
+  async function askStacks(): Promise<void> {
+    drawerOpen = false;
+    commandPalette.hide();
+    if (onAssistantPage) {
+      document.getElementById('assistant-message')?.focus();
+      return;
+    }
+    if (dock.open) {
+      dock.hide();
+      return;
+    }
+    await dock.show();
+    await tick();
+    dockPanel?.focus();
+  }
+
+  function onKeydown(event: KeyboardEvent): void {
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey) {
+      if (event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        commandPalette.toggle();
+        return;
+      }
+      if (event.key.toLowerCase() === 'j') {
+        event.preventDefault();
+        void askStacks();
+      }
+    }
+  }
 
   const navItems: { href: string; label: string; icon: IconName }[] = [
     { href: '/assistant', label: 'Assistant', icon: 'sparkles' },
@@ -48,6 +101,7 @@
     // Close the mobile drawer whenever the route changes.
     void page.url.pathname;
     drawerOpen = false;
+    commandPalette.hide();
   });
 </script>
 
@@ -70,14 +124,33 @@
 
     <button
       type="button"
-      onclick={openCompanion}
-      disabled={openingCompanion}
-      title={compact ? 'Open Stacks companion' : undefined}
-      class={`mt-7 flex min-h-10 items-center rounded-lg bg-accent-soft text-[13px] font-semibold text-accent-text transition-colors hover:bg-accent-soft/75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent disabled:cursor-wait disabled:opacity-60 ${compact ? 'w-10 justify-center' : 'gap-2 px-2.5'}`}
-      aria-label={compact ? 'Open Stacks companion' : undefined}
+      onclick={() => commandPalette.show()}
+      title={compact ? 'Search your library (Ctrl K)' : undefined}
+      aria-label={compact ? 'Search your library' : undefined}
+      class={`mt-7 flex min-h-10 items-center rounded-lg border border-line bg-surface text-[13px] font-medium text-muted shadow-card transition-colors hover:border-line-strong hover:text-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${
+        compact ? 'w-10 justify-center' : 'gap-2 px-2.5'
+      }`}
     >
-      <Icon name="panel-right" class="h-4 w-4" />
-      {#if !compact}{openingCompanion ? 'Opening companion…' : 'Open companion'}{/if}
+      <Icon name="search" class="h-4 w-4 text-subtle" />
+      {#if !compact}
+        Search
+        <kbd class="ml-auto rounded border border-line bg-surface-2 px-1 font-sans text-[10px] text-subtle">Ctrl K</kbd>
+      {/if}
+    </button>
+
+    <button
+      type="button"
+      onclick={askStacks}
+      title={compact ? 'Ask Stacks (Ctrl J)' : undefined}
+      aria-label={compact ? 'Ask Stacks' : undefined}
+      aria-pressed={docked}
+      class={`mt-2 flex min-h-10 items-center rounded-lg bg-accent-soft text-[13px] font-semibold text-accent-text transition-colors hover:bg-accent-soft/75 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent ${compact ? 'w-10 justify-center' : 'gap-2 px-2.5'}`}
+    >
+      <Icon name="sparkles" class="h-4 w-4" />
+      {#if !compact}
+        Ask Stacks
+        <kbd class="ml-auto rounded border border-accent-line/60 bg-surface/60 px-1 font-sans text-[10px] text-accent-text/80">Ctrl J</kbd>
+      {/if}
     </button>
 
     <nav class={`mt-5 flex flex-col gap-0.5 ${compact ? 'items-center' : ''}`} aria-label="Main">
@@ -105,12 +178,62 @@
       {/each}
     </nav>
 
-    <div class={`mt-auto border-t border-line pt-3 ${compact ? 'w-10' : ''}`}>
+    {#if recentCourses.items.length > 0}
+      <div class={`mt-6 min-h-0 ${compact ? 'w-10' : ''}`}>
+        {#if !compact}
+          <p class="px-2 pb-1.5 text-[10px] font-semibold uppercase tracking-[0.13em] text-subtle">Recently opened</p>
+        {/if}
+        <div class="flex flex-col gap-0.5">
+          {#each recentCourses.items as course (course.id)}
+            {@const activeCourse = page.url.pathname === `/courses/${course.id}`}
+            <a
+              href={`/courses/${course.id}`}
+              title={course.name}
+              aria-label={compact ? course.name : undefined}
+              aria-current={activeCourse ? 'page' : undefined}
+              class={`group flex items-center rounded-lg text-[13px] transition-colors ${
+                compact ? 'h-9 w-10 justify-center' : 'gap-2 px-1.5 py-1'
+              } ${
+                activeCourse
+                  ? 'bg-surface text-fg shadow-card ring-1 ring-line'
+                  : 'text-muted hover:bg-surface-2 hover:text-fg'
+              }`}
+            >
+              {#if compact}
+                <Monogram name={course.name} size="sm" />
+              {:else}
+                <span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-surface-2 text-[10px] font-semibold text-muted ring-1 ring-line" aria-hidden="true">
+                  {course.name.trim().slice(0, 1).toUpperCase()}
+                </span>
+                <span class="truncate">{course.name}</span>
+              {/if}
+            </a>
+          {/each}
+        </div>
+      </div>
+    {/if}
+
+    <div class={`mt-auto flex flex-col gap-1 border-t border-line pt-3 ${compact ? 'w-10 items-center' : ''}`}>
+      <button
+        type="button"
+        onclick={openCompanion}
+        disabled={openingCompanion}
+        title={compact ? 'Open Stacks companion' : undefined}
+        aria-label={compact ? 'Open Stacks companion' : undefined}
+        class={`flex min-h-9 items-center rounded-lg text-[13px] font-medium text-muted transition-colors hover:bg-surface-2 hover:text-fg disabled:cursor-wait disabled:opacity-60 ${
+          compact ? 'w-10 justify-center' : 'gap-2 px-2.5'
+        }`}
+      >
+        <Icon name="panel-right" class="h-4 w-4 text-subtle" />
+        {#if !compact}{openingCompanion ? 'Opening companion…' : 'Open companion'}{/if}
+      </button>
       <button
         type="button"
         onclick={toggleTheme}
         title={compact ? (currentTheme() === 'dark' ? 'Light mode' : 'Dark mode') : undefined}
-        class="flex w-full items-center justify-center gap-2 rounded-lg px-2 py-1.5 text-[13px] font-medium text-muted transition-colors hover:bg-surface-2 hover:text-fg"
+        class={`flex min-h-9 items-center rounded-lg text-[13px] font-medium text-muted transition-colors hover:bg-surface-2 hover:text-fg ${
+          compact ? 'w-10 justify-center' : 'gap-2 px-2.5'
+        }`}
         aria-label={currentTheme() === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
       >
         <Icon name={currentTheme() === 'dark' ? 'sun' : 'moon'} class="h-4 w-4" />
@@ -131,15 +254,25 @@
     class="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-line bg-bg/85 px-4 backdrop-blur-md lg:hidden"
   >
     {@render brand()}
-    <button
-      type="button"
-      onclick={() => (drawerOpen = true)}
-      class="-mr-1.5 rounded-lg p-2 text-muted transition-colors hover:bg-surface-2 hover:text-fg"
-      aria-label="Open menu"
-      aria-expanded={drawerOpen}
-    >
-      <Icon name="menu" class="h-5 w-5" />
-    </button>
+    <div class="flex items-center gap-1">
+      <button
+        type="button"
+        onclick={() => commandPalette.show()}
+        class="rounded-lg p-2 text-muted transition-colors hover:bg-surface-2 hover:text-fg"
+        aria-label="Search your library"
+      >
+        <Icon name="search" class="h-5 w-5" />
+      </button>
+      <button
+        type="button"
+        onclick={() => (drawerOpen = true)}
+        class="-mr-1.5 rounded-lg p-2 text-muted transition-colors hover:bg-surface-2 hover:text-fg"
+        aria-label="Open menu"
+        aria-expanded={drawerOpen}
+      >
+        <Icon name="menu" class="h-5 w-5" />
+      </button>
+    </div>
   </header>
 
   {#if drawerOpen}
@@ -165,7 +298,7 @@
     </aside>
   {/if}
 
-  <main class="min-w-0">
+  <main class={`min-w-0 transition-[padding] duration-200 ${docked ? 'lg:pr-[400px]' : ''}`}>
     <div
       class={`mx-auto px-4 pb-16 ${wide ? 'max-w-[1680px] pt-5 sm:px-6' : 'max-w-5xl pt-6 sm:px-8 sm:pt-10'}`}
     >
@@ -176,4 +309,23 @@
       {/key}
     </div>
   </main>
+
+  {#if docked}
+    <AssistantDock bind:this={dockPanel} />
+  {/if}
+
+  {#if !docked && !onAssistantPage}
+    <button
+      type="button"
+      onclick={askStacks}
+      class="fixed bottom-5 right-5 z-30 flex h-12 w-12 items-center justify-center rounded-2xl bg-accent text-on-accent shadow-pop transition-transform hover:-translate-y-0.5 hover:bg-accent-hover lg:hidden"
+      aria-label="Ask Stacks"
+    >
+      <Icon name="sparkles" class="h-5 w-5" />
+    </button>
+  {/if}
 </div>
+
+<CommandPalette />
+
+<svelte:window onkeydown={onKeydown} />

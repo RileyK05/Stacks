@@ -27,6 +27,7 @@
   import { CourseChats, type ModelChoice } from '$lib/stores/chat.svelte';
   import { confirmDialog } from '$lib/stores/confirm.svelte';
   import { PanelState } from '$lib/stores/panel.svelte';
+  import { recentCourses } from '$lib/stores/recentCourses.svelte';
   import { toast } from '$lib/stores/toast.svelte';
   import { draftForSaving, WorkspaceCanvas } from '$lib/stores/workspace.svelte';
   import { WorkspaceDraftRecovery } from '$lib/stores/workspaceRecovery.svelte';
@@ -229,6 +230,7 @@
       });
       if (err || !data) throw err ?? new Error('unexpected empty response');
       course = data;
+      recentCourses.remember(data.course_id, data.name);
       await Promise.all([loadSources(), chats.loadList(), loadArtifacts(), loadRetrievalSettings()]);
       void loadModels();
       const wanted = page.url.searchParams.get('chat');
@@ -464,6 +466,7 @@
       });
       if (err || !data) throw err ?? new Error('unexpected empty response');
       course = data;
+      recentCourses.rename(courseId, data.name);
       renaming = false;
     } catch (caught) {
       actionError = caught;
@@ -516,6 +519,7 @@
       });
       if (err) throw err;
       toast('Course moved to the trash.');
+      recentCourses.forget(courseId);
       await goto('/');
     } catch (caught) {
       actionError = caught;
@@ -532,6 +536,8 @@
     { id: 'memory', label: 'Memory', icon: 'bookmark' }
   ];
 </script>
+
+<svelte:head><title>{course ? `${course.name} · Stacks` : 'Course · Stacks'}</title></svelte:head>
 
 <svelte:window onbeforeunload={(event) => {
   if (Object.values(workspaceRecovery).some((draft) => draft.error || draft.pendingWrites > 0)) {
@@ -587,6 +593,9 @@
         </div>
       </div>
       <div class="flex shrink-0 flex-wrap items-center gap-1">
+        <Button variant="secondary" size="sm" onclick={() => void goto(`/courses/${courseId}/progress`)}>
+          <Icon name="trending-up" class="h-4 w-4" /> Progress
+        </Button>
         <Button variant="secondary" size="sm" onclick={openCourseCompanion} loading={openingCompanion}>
           <Icon name="panel-right" class="h-4 w-4" /> Companion
         </Button>
@@ -617,14 +626,14 @@
       </div>
     {/if}
 
-    <div class="flex gap-1 border-b border-line" role="tablist">
+    <div class="-mx-1 flex gap-1 overflow-x-auto border-b border-line px-1 [scrollbar-width:none]" role="tablist">
       {#each tabs as { id: tab, label, icon } (tab)}
         <button
           type="button"
           role="tab"
           aria-selected={activeTab === tab}
           onclick={() => (activeTab = tab)}
-          class={`-mb-px inline-flex items-center gap-2 border-b-2 px-3 py-2.5 text-sm font-medium transition-colors ${
+          class={`-mb-px inline-flex shrink-0 items-center gap-2 border-b-2 px-3 py-2.5 text-sm font-medium transition-colors ${
             activeTab === tab ? 'border-accent text-fg' : 'border-transparent text-muted hover:border-line-strong hover:text-fg'
           }`}
         >
@@ -632,6 +641,9 @@
           {label}
           {#if tab === 'artifacts' && artifacts.length > 0}
             <span class="rounded-full bg-surface-3 px-1.5 text-[11px] font-semibold text-muted">{artifacts.length}</span>
+          {/if}
+          {#if tab === 'chat' && chats.conversations.length > 0}
+            <span class="rounded-full bg-surface-3 px-1.5 text-[11px] font-semibold text-muted">{chats.conversations.length}</span>
           {/if}
           {#if tab === 'sources'}
             <span class="rounded-full bg-surface-3 px-1.5 text-[11px] font-semibold text-muted">{sources.length}</span>

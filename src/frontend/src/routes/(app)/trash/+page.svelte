@@ -104,6 +104,8 @@
   }
 </script>
 
+<svelte:head><title>Trash · Stacks</title></svelte:head>
+
 <PageHeader
   title="Trash"
   description="Deleted courses stay here for 30 days, then they are erased. A short summary of each course is kept as a keepsake."

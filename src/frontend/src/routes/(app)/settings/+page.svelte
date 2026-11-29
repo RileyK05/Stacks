@@ -104,6 +104,8 @@
   }
 </script>
 
+<svelte:head><title>Settings · Stacks</title></svelte:head>
+
 <PageHeader
   title="Settings"
   description="Choose which models answer your questions. Local models run on this computer; connections to other providers are optional."

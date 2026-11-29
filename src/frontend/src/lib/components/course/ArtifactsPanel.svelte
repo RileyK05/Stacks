@@ -36,6 +36,27 @@
   let generating = $state(false);
   let renaming = $state<string | null>(null);
   let newTitle = $state('');
+  let filter = $state('');
+  let kindFilter = $state<'all' | ArtifactKind>('all');
+  let sortBy = $state<'recent' | 'title'>('recent');
+
+  const filteredArtifacts = $derived.by(() => {
+    const term = filter.trim().toLowerCase();
+    const list = artifacts.filter((artifact) => {
+      if (kindFilter !== 'all' && artifact.kind !== kindFilter) return false;
+      return !term || artifact.title.toLowerCase().includes(term);
+    });
+    return [...list].sort((a, b) => {
+      if (sortBy === 'title') return a.title.localeCompare(b.title, undefined, { sensitivity: 'base' });
+      return Date.parse(b.updated_at) - Date.parse(a.updated_at);
+    });
+  });
+
+  const availableKinds = $derived(
+    [...new Set(artifacts.map((artifact) => artifact.kind))].sort((a, b) =>
+      KIND_LABELS[a].localeCompare(KIND_LABELS[b])
+    )
+  );
 
   const newKinds: { kind: ArtifactKind; hint: string }[] = [
     { kind: 'doc', hint: 'Course notes, study guides, summaries' },
@@ -172,7 +193,50 @@
   </section>
 
   <section>
-    <p class="mb-2.5 text-[13px] font-medium text-fg-soft">In this course</p>
+    <div class="mb-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+      <div>
+        <p class="text-[13px] font-medium text-fg-soft">In this course</p>
+        {#if artifacts.length > 0}
+          <p class="mt-0.5 text-[11px] text-subtle">{filteredArtifacts.length} of {artifacts.length} shown</p>
+        {/if}
+      </div>
+      {#if artifacts.length > 0}
+        <div class="flex flex-wrap items-center gap-2">
+          <div class="relative">
+            <Icon name="search" class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-subtle" />
+            <label for="artifact-filter" class="sr-only">Find a study material</label>
+            <input
+              id="artifact-filter"
+              bind:value={filter}
+              type="text"
+              aria-label="Find study material"
+              placeholder="Find study material…"
+              class="h-8 w-44 rounded-lg border border-line bg-surface pl-8 pr-2.5 text-[12px] text-fg placeholder:text-subtle focus:border-accent focus:outline-none"
+            />
+          </div>
+          <label for="artifact-kind" class="sr-only">Filter by kind</label>
+          <select
+            id="artifact-kind"
+            bind:value={kindFilter}
+            class="h-8 rounded-lg border border-line bg-surface px-2 text-[12px] text-fg focus:border-accent focus:outline-none"
+          >
+            <option value="all">All kinds</option>
+            {#each availableKinds as kind (kind)}
+              <option value={kind}>{KIND_LABELS[kind]}</option>
+            {/each}
+          </select>
+          <label for="artifact-sort" class="sr-only">Sort study material</label>
+          <select
+            id="artifact-sort"
+            bind:value={sortBy}
+            class="h-8 rounded-lg border border-line bg-surface px-2 text-[12px] text-fg focus:border-accent focus:outline-none"
+          >
+            <option value="recent">Recently edited</option>
+            <option value="title">Title</option>
+          </select>
+        </div>
+      {/if}
+    </div>
     {#if loading}
       <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
         {#each [0, 1, 2] as row (row)}<Skeleton class="h-28 rounded-2xl" />{/each}
@@ -183,9 +247,23 @@
         title="No artifacts yet"
         message="Create one above, or save a quiz, table or study guide from a chat. Everything you make stays in this course, with its sources."
       />
+    {:else if filteredArtifacts.length === 0}
+      <div class="rounded-2xl border border-dashed border-line-strong px-6 py-8 text-center">
+        <p class="text-sm text-muted">No study material matches that filter.</p>
+        <button
+          type="button"
+          onclick={() => {
+            filter = '';
+            kindFilter = 'all';
+          }}
+          class="mt-2 text-[12px] font-medium text-accent-text hover:underline"
+        >
+          Show everything
+        </button>
+      </div>
     {:else}
       <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-        {#each artifacts as artifact (artifact.artifact_id)}
+        {#each filteredArtifacts as artifact (artifact.artifact_id)}
           <div class="group flex flex-col gap-3 rounded-2xl border border-line bg-surface p-4 shadow-card transition-all hover:border-accent-line hover:shadow-lift">
             <div class="flex items-center gap-2.5">
               <span class="flex h-9 w-9 items-center justify-center rounded-xl bg-accent-soft text-accent-text ring-1 ring-accent-line/40">

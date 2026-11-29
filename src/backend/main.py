@@ -27,18 +27,23 @@ from src.backend.api import (
     assistant,
     backups,
     browser,
+    calendar,
     canvas,
     companion,
     conversations,
     courses,
     data,
+    discovery,
+    flashcards,
     graph,
     learning,
     mind_maps,
     office_setup,
+    probes,
     runtime,
     settings,
     sources,
+    study,
     tutor,
 )
 from src.backend.api.deps import require_app_token
@@ -95,6 +100,7 @@ def create_api() -> FastAPI:
         return JSONResponse(status_code=503, content={"detail": str(err)})
 
     api.include_router(courses.router)
+    api.include_router(discovery.router)
     api.include_router(sources.router)
     api.include_router(assessments.router)
     api.include_router(canvas.router)
@@ -108,6 +114,10 @@ def create_api() -> FastAPI:
     api.include_router(data.router)
     api.include_router(backups.router)
     api.include_router(learning.router)
+    api.include_router(probes.router)
+    api.include_router(study.router)
+    api.include_router(flashcards.router)
+    api.include_router(calendar.router)
     api.include_router(graph.router)
     api.include_router(mind_maps.router)
     api.include_router(office_setup.router)

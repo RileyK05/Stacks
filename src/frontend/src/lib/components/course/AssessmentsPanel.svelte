@@ -2,6 +2,7 @@
   import { untrack } from 'svelte';
   import { api } from '$lib/api/client';
   import type { components } from '$lib/api/schema';
+  import { APP_TOKEN_HEADER, apiBase, appToken, backendConnected } from '$lib/api/backend';
   import Button from '$lib/components/Button.svelte';
   import EmptyState from '$lib/components/EmptyState.svelte';
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
@@ -32,6 +33,7 @@
   let loading = $state(true);
   let error = $state<unknown>(null);
   let busyId = $state<string | null>(null);
+  let exporting = $state(false);
   let today = $state(localToday());
   let draft = $state({ title: '', kind: 'other' as AssessmentKind, due_date: '', weight: '' });
 
@@ -39,6 +41,40 @@
   let live = $derived(rows.filter((row) => row.status !== 'dismissed'));
   let dismissed = $derived(rows.filter((row) => row.status === 'dismissed'));
   let filenames = $derived(new Map(sources.map((source) => [source.source_id, source.filename])));
+  let filter = $state('');
+  let statusFilter = $state<'all' | 'open' | 'done'>('all');
+
+  async function exportCalendar() {
+    if (exporting || !backendConnected()) return;
+    exporting = true;
+    try {
+      const token = appToken();
+      const response = await fetch(`${apiBase()}/courses/${courseId}/calendar.ics`, {
+        headers: token ? { [APP_TOKEN_HEADER]: token } : undefined
+      });
+      if (!response.ok) throw new Error(`Could not export the calendar (${response.status}).`);
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'course-calendar.ics';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (caught) {
+      error = caught;
+    } finally {
+      exporting = false;
+    }
+  }
+
+  const filteredLive = $derived.by(() => {
+    const term = filter.trim().toLowerCase();
+    return live.filter((row) => {
+      if (statusFilter === 'open' && row.status !== 'open') return false;
+      if (statusFilter === 'done' && row.status !== 'done') return false;
+      return !term || row.title.toLowerCase().includes(term);
+    });
+  });
 
   $effect(() => {
     const current = courseId;
@@ -178,7 +214,12 @@
         hidden items are kept when either is read again.
       </p>
     </div>
-    <Button variant="secondary" size="sm" onclick={() => load()}>Refresh</Button>
+    <div class="flex flex-wrap items-center gap-2">
+      <Button variant="secondary" size="sm" loading={exporting} onclick={exportCalendar}>
+        <Icon name="calendar" class="h-3.5 w-3.5" /> Export .ics
+      </Button>
+      <Button variant="secondary" size="sm" onclick={() => load()}>Refresh</Button>
+    </div>
   </div>
 
   {#if error}<ErrorBanner {error} />{/if}
@@ -196,8 +237,61 @@
       message="Set a source's type to Syllabus and its grade breakdown and exam dates appear here. You can also add them by hand."
     />
   {:else}
-    <ul class="flex flex-col gap-2" aria-label="Assessments">
-      {#each live as row (row.assessment_id)}
+    <div class="flex flex-wrap items-center gap-2 rounded-xl border border-line bg-surface px-3 py-2 shadow-card">
+      <div class="relative">
+        <Icon name="search" class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-subtle" />
+        <label for="assessment-filter" class="sr-only">Find an assessment</label>
+        <input
+          id="assessment-filter"
+          bind:value={filter}
+          type="text"
+          aria-label="Find an assessment"
+          placeholder="Find an assessment…"
+          class="h-8 w-44 rounded-lg border border-line bg-surface pl-8 pr-2.5 text-[12px] text-fg placeholder:text-subtle focus:border-accent focus:outline-none"
+        />
+      </div>
+      <label for="assessment-status" class="sr-only">Filter by state</label>
+      <select
+        id="assessment-status"
+        bind:value={statusFilter}
+        class="h-8 rounded-lg border border-line bg-surface px-2 text-[12px] text-fg focus:border-accent focus:outline-none"
+      >
+        <option value="all">All</option>
+        <option value="open">Open</option>
+        <option value="done">Done</option>
+      </select>
+      <span class="ml-auto text-[11px] text-subtle">{filteredLive.length} of {live.length}</span>
+      {#if filter || statusFilter !== 'all'}
+        <button
+          type="button"
+          onclick={() => {
+            filter = '';
+            statusFilter = 'all';
+          }}
+          class="text-[11px] font-medium text-accent-text hover:underline"
+        >
+          Clear
+        </button>
+      {/if}
+    </div>
+
+    {#if filteredLive.length === 0}
+      <p class="rounded-xl border border-dashed border-line-strong px-4 py-6 text-center text-sm text-muted">
+        No assessments match that filter.{' '}
+        <button
+          type="button"
+          onclick={() => {
+            filter = '';
+            statusFilter = 'all';
+          }}
+          class="font-medium text-accent-text hover:underline"
+        >
+          Show all
+        </button>
+      </p>
+    {:else}
+      <ul class="flex flex-col gap-2" aria-label="Assessments">
+        {#each filteredLive as row (row.assessment_id)}
         {@const busy = busyId === row.assessment_id}
         {@const past = row.due_date !== null && row.due_date !== undefined && row.due_date < today}
         <li class={`rounded-xl border border-line p-3 ${row.status === 'done' ? 'opacity-70' : ''}`}>
@@ -308,7 +402,8 @@
           {/if}
         </li>
       {/each}
-    </ul>
+      </ul>
+    {/if}
   {/if}
 
   <form class="flex flex-wrap items-end gap-2 rounded-xl border border-dashed border-line p-3" onsubmit={add}>

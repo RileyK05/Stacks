@@ -50,6 +50,32 @@
   let busyId = $state<string | null>(null);
   let menuFor = $state<string | null>(null);
   let fileInput = $state<HTMLInputElement | null>(null);
+  let filter = $state('');
+  let statusFilter = $state<'all' | 'indexed' | 'pending' | 'failed'>('all');
+
+  function statusOf(source: SourceView): 'indexed' | 'pending' | 'failed' {
+    if (source.status === 'indexed') return 'indexed';
+    if (source.status === 'failed') return 'failed';
+    return 'pending';
+  }
+
+  const filteredSources = $derived.by(() => {
+    const term = filter.trim().toLowerCase();
+    return sources.filter((source) => {
+      if (statusFilter !== 'all' && statusOf(source) !== statusFilter) return false;
+      if (!term) return true;
+      return (
+        source.filename.toLowerCase().includes(term) ||
+        source.source_type.replace('_', ' ').toLowerCase().includes(term)
+      );
+    });
+  });
+
+  const statusCounts = $derived.by(() => {
+    const counts = { indexed: 0, pending: 0, failed: 0 };
+    for (const source of sources) counts[statusOf(source)] += 1;
+    return counts;
+  });
 
   const storedTypes = [
     'syllabus',
@@ -319,9 +345,9 @@
               Drop files here, or <span class="text-accent-text underline underline-offset-2">browse</span>
             {/if}
           </p>
-          <p class="mt-0.5 text-xs text-subtle">PDF, Word, PowerPoint, Excel, Markdown, or text · indexed automatically</p>
+          <p class="mt-0.5 text-xs text-subtle">PDF, Office, text, notebooks, code, VTT/SRT, or audio/video with local Whisper · indexed automatically</p>
         </div>
-        <input bind:this={fileInput} type="file" multiple accept=".pdf,.docx,.pptx,.xlsx,.txt,.md,.markdown,.csv,.json,.xml,.yaml,.yml" class="hidden" onchange={onFilePicked} />
+        <input bind:this={fileInput} type="file" multiple accept=".pdf,.docx,.pptx,.xlsx,.txt,.md,.markdown,.csv,.json,.xml,.yaml,.yml,.vtt,.srt,.ipynb,.py,.js,.ts,.tsx,.jsx,.java,.c,.h,.cpp,.cc,.cs,.go,.rs,.rb,.php,.r,.sql,.sh,.tex,.html,.css,.wav,.mp3,.m4a,.flac,.ogg,.mp4,.mov,.webm,.mkv" class="hidden" onchange={onFilePicked} />
       </div>
     </div>
     {#if uploadError}<div class="mt-4"><ErrorBanner error={uploadError} /></div>{/if}
@@ -334,9 +360,52 @@
     <EmptyState icon="file-text" title="No sources yet" message="Upload course material above and the tutor will start answering from it." />
   {:else}
     <section class="overflow-visible rounded-2xl border border-line bg-surface shadow-card">
-      <div class="flex items-center justify-between border-b border-line px-5 py-3.5 sm:px-6">
-        <h2 class="text-[15px] font-semibold text-fg">Materials</h2>
-        <span class="text-[13px] text-subtle">{plural(sources.length + pendingFiles.length, 'file')}</span>
+      <div class="flex flex-col gap-3 border-b border-line px-5 py-3.5 sm:px-6 lg:flex-row lg:items-center lg:justify-between">
+        <div>
+          <h2 class="text-[15px] font-semibold text-fg">Materials</h2>
+          <p class="mt-0.5 text-[11px] text-subtle">
+            {plural(sources.length + pendingFiles.length, 'file')} · {statusCounts.indexed} indexed
+            {#if statusCounts.pending} · {statusCounts.pending} in progress{/if}
+            {#if statusCounts.failed} · {statusCounts.failed} failed{/if}
+          </p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <div class="relative">
+            <Icon name="search" class="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-subtle" />
+            <label for="source-filter" class="sr-only">Find a file</label>
+            <input
+              id="source-filter"
+              bind:value={filter}
+              type="text"
+              aria-label="Find a source file"
+              placeholder="Find a file…"
+              class="h-8 w-40 rounded-lg border border-line bg-surface pl-8 pr-2.5 text-[12px] text-fg placeholder:text-subtle focus:border-accent focus:outline-none"
+            />
+          </div>
+          <label for="source-status" class="sr-only">Filter by status</label>
+          <select
+            id="source-status"
+            bind:value={statusFilter}
+            class="h-8 rounded-lg border border-line bg-surface px-2 text-[12px] text-fg focus:border-accent focus:outline-none"
+          >
+            <option value="all">All statuses</option>
+            <option value="indexed">Indexed</option>
+            <option value="pending">In progress</option>
+            <option value="failed">Failed</option>
+          </select>
+          {#if filter || statusFilter !== 'all'}
+            <button
+              type="button"
+              onclick={() => {
+                filter = '';
+                statusFilter = 'all';
+              }}
+              class="text-[11px] font-medium text-accent-text hover:underline"
+            >
+              Clear
+            </button>
+          {/if}
+        </div>
       </div>
       <ul class="divide-y divide-line">
         {#each pendingFiles as item (item.key)}
@@ -353,7 +422,22 @@
             <Badge tone="info"><Spinner class="h-3 w-3" /> {item.state === 'uploading' ? 'Uploading' : 'Waiting'}</Badge>
           </li>
         {/each}
-        {#each sources as source (source.source_id)}
+        {#if filteredSources.length === 0 && sources.length > 0}
+          <li class="px-5 py-8 text-center text-sm text-muted sm:px-6">
+            No files match “{filter || statusFilter}”.{' '}
+            <button
+              type="button"
+              onclick={() => {
+                filter = '';
+                statusFilter = 'all';
+              }}
+              class="font-medium text-accent-text hover:underline"
+            >
+              Show every file
+            </button>
+          </li>
+        {/if}
+        {#each filteredSources as source (source.source_id)}
           {@const pending = source.status === 'uploaded' || source.status === 'scanned'}
           <li class="flex items-center gap-4 px-5 py-3.5 sm:px-6">
             <span
