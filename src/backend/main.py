@@ -6,8 +6,10 @@ exactly the Tauri origins (plus APP_CORS_ORIGINS in development, e.g. the
 Vite dev server). CORS only decides which pages may read responses; the
 per-launch app token (`api/deps.py`) is what actually guards the API.
 
-Once the user connects Office, the lifespan also serves the Office add-in
-(pane + `/office` bridge) over HTTPS on a fixed port (`office_addin/`).
+What the app mounts, which auth gate guards it, and which background
+services run beside it come from the active edition (`src/backend/ports`,
+`editions/desktop` by default). The desktop lifespan also serves the Office
+add-in (pane + `/office` bridge) over HTTPS once the user connects Office.
 """
 
 from __future__ import annotations
@@ -18,45 +20,15 @@ import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from src.backend.api import (
-    artifacts,
-    assessments,
-    assistant,
-    backups,
-    browser,
-    calendar,
-    canvas,
-    companion,
-    conversations,
-    courses,
-    data,
-    discovery,
-    flashcards,
-    graph,
-    learning,
-    mind_maps,
-    office_setup,
-    probes,
-    runtime,
-    settings,
-    sources,
-    study,
-    tutor,
-)
-from src.backend.api.deps import require_app_token
-from src.backend.common import backups as backup_service
-from src.backend.common import maintenance, provider
+from src.backend import ports
 from src.backend.common.body_limits import install_body_limits
 from src.backend.common.config import get_settings
-from src.backend.common.migrate import migrate
 from src.backend.common.secrets import CredentialStoreUnavailableError
-from src.backend.ingest import worker as ingestion_worker
-from src.backend.office_addin import service as office_addin
 from src.backend.office_addin.app import create_office, create_office_host
-from src.backend.runtime import supervisor
+from src.backend.ports.edition import Edition
 from src.backend.version import APP_NAME, __version__
 
 logger = logging.getLogger(__name__)
@@ -70,13 +42,14 @@ TAURI_ORIGINS = (
 )
 
 
-def create_api() -> FastAPI:
+def create_api(edition: Edition | None = None) -> FastAPI:
     """The JSON API (mounted at /api). Tests drive this app directly."""
+    edition = edition or ports.active()
     production = get_settings().app_env == "production"
     api = FastAPI(
         title=APP_NAME,
         version=__version__,
-        dependencies=[Depends(require_app_token)],
+        dependencies=edition.request_dependencies(),
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
@@ -99,29 +72,8 @@ def create_api() -> FastAPI:
     ) -> JSONResponse:
         return JSONResponse(status_code=503, content={"detail": str(err)})
 
-    api.include_router(courses.router)
-    api.include_router(discovery.router)
-    api.include_router(sources.router)
-    api.include_router(assessments.router)
-    api.include_router(canvas.router)
-    api.include_router(tutor.router)
-    api.include_router(conversations.router)
-    api.include_router(assistant.router)
-    api.include_router(artifacts.router)
-    api.include_router(companion.router)
-    api.include_router(settings.router)
-    api.include_router(runtime.router)
-    api.include_router(data.router)
-    api.include_router(backups.router)
-    api.include_router(learning.router)
-    api.include_router(probes.router)
-    api.include_router(study.router)
-    api.include_router(flashcards.router)
-    api.include_router(calendar.router)
-    api.include_router(graph.router)
-    api.include_router(mind_maps.router)
-    api.include_router(office_setup.router)
-    api.include_router(browser.router)
+    for router in edition.routers():
+        api.include_router(router)
 
     @api.get("/health")
     def health() -> dict[str, str]:
@@ -133,30 +85,18 @@ def create_api() -> FastAPI:
 @asynccontextmanager
 async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     del app
-    applied = await asyncio.to_thread(migrate)
-    if applied:
-        logger.info("applied migrations: %s", ", ".join(applied))
-    try:
-        await asyncio.to_thread(office_addin.start_if_connected)
-    except Exception:
-        logger.exception("could not start the Office add-in host")
+    edition = ports.active()
+    for step in edition.startup:
+        await asyncio.to_thread(step)
     stop = asyncio.Event()
-    tasks = [
-        asyncio.create_task(maintenance.run_forever(stop)),
-        asyncio.create_task(backup_service.run_forever(stop)),
-        asyncio.create_task(ingestion_worker.run_forever(stop)),
-        asyncio.create_task(supervisor.run_forever(stop)),
-        asyncio.create_task(provider.release_encoders_forever(stop)),
-    ]
+    tasks = [asyncio.create_task(service(stop)) for service in edition.jobs.services()]
     for task in tasks:
         task.add_done_callback(_report_service_failure)
     try:
         yield
     finally:
-        try:
-            await asyncio.to_thread(office_addin.stop)
-        except Exception:
-            logger.exception("could not stop the Office add-in host")
+        for step in edition.shutdown:
+            await asyncio.to_thread(step)
         stop.set()
         for task in tasks:
             task.cancel()
