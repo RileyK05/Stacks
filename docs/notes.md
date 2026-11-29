@@ -5052,3 +5052,42 @@ checked against Stacks:
   vendor data-retention check for platform keys stays open until deploy
   (phase 6): on desktop the user picks the provider, but on web Stacks
   does.
+
+### 2026-11-29 — Tenancy landed (phase 2): what the generated test caught
+
+Migration 036 gives every owner-data table an `owner_id`, stamped by a
+trigger from `current_owner()`, plus change-log and tombstone triggers on
+the synced classes. Lessons worth keeping:
+- **A route-generated cross-tenant test finds what review misses.** On its
+  first run it found three real holes:
+  - `POST /courses/{id}/sources` uploaded into another owner's course, because
+    the upload's private course check wasn't owner-checked;
+  - the chat and assistant message *streaming* routes answered 200 on
+    another owner's chat or thread, because the stream started before the
+    root check ran.
+  - A manual pass also found `/study/queue?course_id=` unchecked.
+  All four are fixed, and the test now drives every mounted route: 99 of
+  100 rooted routes reach a real 404.
+- **Change-log triggers must be gated.** Ungated, they would have grown
+  `change_log` without bound on every desktop that never signs in (every
+  chunk of every indexed book). They now record only while
+  `sync.linked` is set, and first sign-in snapshots existing courses.
+- **Sync state never travels in a backup.** A reduced backup tier deletes
+  chats in its copy, and ungated delete triggers then wrote those chats' ids
+  into the copy's tombstones. The existing privacy test caught it. Backup
+  copies and restores now clear `change_log` and `tombstones`, and both
+  identity keys are kept: rows refer to the owner.
+- **Immutable tables need their guard rewritten, not bypassed.**
+  `passage_containers` aborts every update (014), including an owner stamp.
+  036 drops the guard before its backfill and recreates it to allow exactly
+  the one-time owner stamp.
+- **Keep wildcard queries; strip at the boundary.** Expanding `SELECT *`
+  into explicit columns broke upgrade tests that run current code on older
+  schemas. The codebase's pattern is wildcard queries with tolerant
+  consumers, so `owner_id` is dropped only where a row becomes a strict
+  record or a portable export (`db.without_owner`).
+- Security rule 5's application layer is root checks plus owner-filtered
+  cross-root queries plus the generated suite, rather than an `Actor`
+  parameter threaded through every repository function. The guarantee is
+  the same and checked at the points that can be bypassed
+  (`plan-dual-edition.md`, rule 5).

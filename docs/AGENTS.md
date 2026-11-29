@@ -157,6 +157,19 @@ frontend are separate codebases; frontend talks to backend only via its API.
   `common/migrations/` — never edit an applied migration (baseline: 001).
   Never hold a write transaction across a slow step (model call, parsing):
   SQLite has one writer.
+- **Tenancy (migration 036, `system.md` § "Tenancy and sync metadata"):**
+  - A query that looks up an aggregate root (course, assistant thread,
+    note) by id, or that spans roots, filters `owner_id = current_owner()`.
+  - A route touches children only after its root's owner-checked lookup.
+    A streaming route does that check before the stream starts.
+  - A query whose ids come from a model (assistant tools) checks the row's
+    own `owner_id`.
+  - A new table gets an `owner_id` column with its owner-default trigger
+    and, if it syncs, change-log triggers.
+  - A row validated into a strict record or a portable export goes
+    through `db.without_owner`.
+  - `tests/test_cross_tenant.py` must keep passing. It covers a new route
+    automatically.
 - **Config:** tunable/versioned parameters in `configs/`, not hardcoded.
   API keys live in the OS keychain (`common/secrets.py`), never in files or
   the database; `.env` holds only optional development settings. System

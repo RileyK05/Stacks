@@ -393,7 +393,7 @@ After phase 7, don't open a PR. Report to the user:
 |---|---|---|
 | 0 Foundation | **done** 2026-11-29 (1577 tests, ruff, mypy, svelte-check, 65 frontend tests, build, cargo check, secret scan) | c06b166, 1af7841, + docs commit |
 | 1 Ports | **done** 2026-11-29 (1599 tests, existing tests unmodified; API schema byte-identical; ruff, mypy, core-import check, secret scan) | see `git log --grep "Phase 1"` |
-| 2 Tenancy + sync metadata | not started | |
+| 2 Tenancy + sync metadata | **done** 2026-11-29 (1607 tests incl. the route-generated cross-tenant suite, 99/100 rooted routes → 404; migration upgrade test; ruff, mypy, svelte-check, 65 frontend tests, core-import check, secret scan) | see `git log --grep "Phase 2"` |
 | 3 Postgres adapter | not started | |
 | 4 Web identity, metering, proxy | not started | |
 | 5a Shared packages | not started | |

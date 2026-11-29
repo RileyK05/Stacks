@@ -103,6 +103,60 @@ SQLite is the source of truth. Connections enable WAL, foreign keys, and FTS5.
 Raw SQL lives in `src/backend/common/queries/`; append-only migrations live in
 `src/backend/common/migrations/`.
 
+### Tenancy and sync metadata (migration 036)
+
+- **Identity.** `app_settings` holds `identity.local_owner_id` and
+  `identity.device_id`, each created once. Backups and restores always
+  keep both keys: every row refers to the owner.
+- **Owners on every row.** Every table except `app_settings` and
+  `schema_migrations` has an `owner_id`.
+  - Existing rows were backfilled with the local owner.
+  - A new row gets its owner from an `AFTER INSERT` trigger that calls
+    `current_owner()`, so no insert can omit it.
+- **`current_owner()`** is registered on every connection by `common/db.py`.
+  It returns the owner of the actor bound to the current request or job
+  (`ports/actor.py`). With nothing bound, it returns the database's local
+  owner.
+  - Every API request binds its actor through `bind_request_actor`, an
+    *async* dependency, so the binding reaches sync endpoints run in the
+    threadpool.
+  - Background work runs unbound.
+- **Ownership checks (security rule 5).**
+  - Aggregate roots (a course, an assistant thread, a note) are read only
+    through owner-checked lookups: `get_active`, `get_thread`,
+    `active_course_exists` and the like. So `require_course` answers 404
+    for another owner's course, and routes reach children only through
+    their root.
+  - Every query that spans roots filters `owner_id = current_owner()`:
+    course lists, trash, discovery and search, upcoming deadlines, threads,
+    notes, course memories, core-method observations, the usage ledger,
+    and retrieval and graph candidates.
+  - The assistant's tool reads check the owner on the row itself, because
+    their ids come from the model.
+  - System scans (`due_for_purge`, `all_course_ids`) stay unfiltered.
+- **The proof** is `tests/test_cross_tenant.py`. Its route list comes from
+  the app's OpenAPI schema, and owner B calls every mounted route with
+  owner A's ids. 99 of the 100 routes rooted in A's data answer 404, and
+  the one other rejects B's generated body before its handler runs. B's
+  responses never contain A's data, and A's rows are unchanged afterwards.
+- **Streaming routes** check their root before the stream starts: once
+  streaming begins, the status is already 200.
+- **Records never carry `owner_id`.** Wildcard queries return it, and
+  `db.without_owner` drops it where a row becomes a strict record or a
+  portable export. An imported course belongs to whoever imports it.
+- **`passage_containers` stay immutable.** Their guard trigger allows
+  exactly one update: the one-time owner stamp, with every other column
+  unchanged.
+- **Sync bookkeeping.** `change_log` (insert/update/delete per row key,
+  with owner and device) and `tombstones` are filled by triggers on the
+  synced classes only: authored, write-once derived and external mirror
+  (`docs/plan-dual-edition.md`).
+  - They record only while `app_settings` has `sync.linked`, so a desktop
+    that never signs in writes nothing extra.
+  - Backup copies and restores clear both tables, because they are this
+    device's unsent state.
+  - A re-inserted key clears its tombstone.
+
 The data directory contains:
 
 - `course_assistant.db`: courses, source metadata, chunks, locators, retrieval
