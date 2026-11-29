@@ -28,8 +28,11 @@ the app, closes the backend's stdin, and shuts the backend down.
 Needs Node.js 22+, a Rust toolchain, the platform's Tauri build prerequisites,
 and the repo's Python virtualenv (`.venv`) with the backend installed.
 
+This app is an npm workspace. Install from the **repo root**, which installs
+every workspace and hoists shared dependencies into the root `node_modules`:
+
 ```bash
-npm install
+npm install   # run in the repo root, not here
 ```
 
 ## Commands

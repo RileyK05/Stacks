@@ -1,6 +1,6 @@
 """The backend app: the JSON API mounted at `/api`.
 
-The desktop shell (src/frontend/src-tauri) ships the SPA itself and talks
+The desktop shell (apps/desktop/src-tauri) ships the SPA itself and talks
 to this app over 127.0.0.1 from its own webview origin, so CORS admits
 exactly the Tauri origins (plus APP_CORS_ORIGINS in development, e.g. the
 Vite dev server). CORS only decides which pages may read responses; the

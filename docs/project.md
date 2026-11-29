@@ -223,7 +223,7 @@ The MVP is useful if, for one real course:
   choice is a pencil mark: each search window stores its embedding and model
   identity. Switching models requires re-ingestion and replaces those vectors;
   vectors from different model spaces are not mixed during retrieval.
-- **Frontend:** separate codebase (`src/frontend/`), talks to the backend only via its API.
+- **Frontend:** separate codebase (`apps/desktop/`), talks to the backend only via its API.
 - **Config:** tunables versioned in `configs/` (`ingestion.toml`,
   `retrieval.toml`, `passages.toml`, `embeddings.toml`, `models.toml`, `runtime.toml`,
   `prompts.toml`, `tutor.toml`, `lifecycle.toml`). `.env` holds only

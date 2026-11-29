@@ -2,7 +2,7 @@
 without a running server:
 
     .venv/Scripts/python -m scripts.dump_openapi runs/openapi.json
-    cd src/frontend && OPENAPI_FILE=../../runs/openapi.json npm run gen:api
+    cd apps/desktop && OPENAPI_FILE=../../runs/openapi.json npm run gen:api
 """
 
 from __future__ import annotations

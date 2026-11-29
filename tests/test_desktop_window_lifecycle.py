@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-TAURI = ROOT / "src" / "frontend" / "src-tauri"
+TAURI = ROOT / "apps" / "desktop" / "src-tauri"
 
 
 def test_library_is_the_only_window_created_at_startup() -> None:

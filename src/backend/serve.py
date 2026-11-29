@@ -1,4 +1,4 @@
-"""The backend process the desktop shell runs (src/frontend/src-tauri).
+"""The backend process the desktop shell runs (apps/desktop/src-tauri).
 
     python -m src.backend.serve [--port N] [--watch-stdin]
     python -m src.backend.serve --activate <backup_id>

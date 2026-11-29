@@ -3,9 +3,11 @@
     .venv/Scripts/python -m scripts.set_version 0.3.0
 
 The version lives in src/backend/version.py (what the API reports),
-pyproject.toml, src/frontend/package.json (+ its lockfile; the Tauri
-config reads the version from package.json) and the Tauri crate's
-Cargo.toml + Cargo.lock. tests/test_version.py fails if they disagree.
+pyproject.toml, apps/desktop/package.json (the Tauri config reads the
+version from it), the root workspace package.json + package-lock.json
+(which records both the root and the apps/desktop workspace), and the Tauri
+crate's Cargo.toml + Cargo.lock. tests/test_version.py fails if they
+disagree.
 Add the release's notes to CHANGELOG.md alongside.
 """
 
@@ -21,10 +23,13 @@ SEMVER = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$")
 
 VERSION_PY = ROOT / "src" / "backend" / "version.py"
 PYPROJECT = ROOT / "pyproject.toml"
-PACKAGE_JSON = ROOT / "src" / "frontend" / "package.json"
-PACKAGE_LOCK = ROOT / "src" / "frontend" / "package-lock.json"
-CARGO_TOML = ROOT / "src" / "frontend" / "src-tauri" / "Cargo.toml"
-CARGO_LOCK = ROOT / "src" / "frontend" / "src-tauri" / "Cargo.lock"
+PACKAGE_JSON = ROOT / "apps" / "desktop" / "package.json"
+ROOT_PACKAGE_JSON = ROOT / "package.json"
+PACKAGE_LOCK = ROOT / "package-lock.json"
+# The lockfile entry of each workspace whose version follows the app's.
+LOCK_WORKSPACES = ("", "apps/desktop")
+CARGO_TOML = ROOT / "apps" / "desktop" / "src-tauri" / "Cargo.toml"
+CARGO_LOCK = ROOT / "apps" / "desktop" / "src-tauri" / "Cargo.lock"
 
 
 def _replace_once(path: Path, pattern: str, replacement: str) -> None:
@@ -38,9 +43,10 @@ def _replace_once(path: Path, pattern: str, replacement: str) -> None:
 def _set_json(path: Path, version: str) -> None:
     data = json.loads(path.read_text(encoding="utf-8"))
     data["version"] = version
-    root_package = data.get("packages", {}).get("")
-    if root_package is not None:
-        root_package["version"] = version
+    packages = data.get("packages", {})
+    for workspace in LOCK_WORKSPACES:
+        if workspace in packages:
+            packages[workspace]["version"] = version
     path.write_text(
         json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
     )
@@ -63,6 +69,7 @@ def set_version(version: str) -> None:
     _replace_once(CARGO_TOML, r'^version = ".*"$', f'version = "{version}"')
     _set_cargo_lock(CARGO_LOCK, version)
     _set_json(PACKAGE_JSON, version)
+    _set_json(ROOT_PACKAGE_JSON, version)
     if not PACKAGE_LOCK.is_file():
         raise SystemExit(f"missing required lockfile: {PACKAGE_LOCK}")
     _set_json(PACKAGE_LOCK, version)

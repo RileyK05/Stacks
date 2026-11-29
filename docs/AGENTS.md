@@ -182,8 +182,9 @@ Run from the project root, using the venv:
 These checks must pass before declaring work done. Tests never start
 llama-server, download models, or read other apps' model folders.
 
-Frontend (see `src/frontend/README.md` — separate npm codebase, run from
-`src/frontend/`):
+Frontend: npm workspaces (`apps/*`, `packages/*`). Run `npm install` once in
+the repo root; dependencies are hoisted into the root `node_modules`. The
+desktop app's commands run from `apps/desktop/` (see its README):
 
 ```
 npm run check    # svelte-check typecheck/diagnostics (must pass)
@@ -200,7 +201,7 @@ npm run check    # Office.js API type-check
 npm test         # pane bridge logic
 ```
 
-`src/frontend/src/lib/api/schema.d.ts` is generated from the backend — never
+`apps/desktop/src/lib/api/schema.d.ts` is generated from the backend — never
 hand-edit it; re-run `npm run gen:api` after backend route/schema changes
 (from a live backend, or `python -m scripts.dump_openapi` +
 `OPENAPI_FILE=...`).

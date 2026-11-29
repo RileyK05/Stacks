@@ -63,8 +63,10 @@ def test_set_version_updates_every_lockfile(
             "Cargo.lock",
         ),
         "PACKAGE_JSON": ('{"version":"0.2.0"}\n', "package.json"),
+        "ROOT_PACKAGE_JSON": ('{"version":"0.2.0"}\n', "root-package.json"),
         "PACKAGE_LOCK": (
-            '{"version":"0.2.0","packages":{"":{"version":"0.2.0"}}}\n',
+            '{"version":"0.2.0","packages":{"":{"version":"0.2.0"},'
+            '"apps/desktop":{"version":"0.2.0"},"node_modules/x":{"version":"9.9.9"}}}\n',
             "package-lock.json",
         ),
     }
@@ -78,9 +80,9 @@ def test_set_version_updates_every_lockfile(
     set_version.set_version("1.2.3")
 
     assert 'version = "1.2.3"' in paths["CARGO_LOCK"].read_text(encoding="utf-8")
-    assert (
-        json.loads(paths["PACKAGE_LOCK"].read_text(encoding="utf-8"))["packages"][""][
-            "version"
-        ]
-        == "1.2.3"
-    )
+    lock = json.loads(paths["PACKAGE_LOCK"].read_text(encoding="utf-8"))
+    assert lock["packages"][""]["version"] == "1.2.3"
+    assert lock["packages"]["apps/desktop"]["version"] == "1.2.3"
+    assert lock["packages"]["node_modules/x"]["version"] == "9.9.9"
+    root = json.loads(paths["ROOT_PACKAGE_JSON"].read_text(encoding="utf-8"))
+    assert root["version"] == "1.2.3"

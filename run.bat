@@ -6,10 +6,10 @@ if not exist ".venv\Scripts\python.exe" (
   echo No .venv found. See README "Build from source".
   exit /b 1
 )
-if not exist "src\frontend\node_modules" (
-  echo Frontend deps missing. Run: cd src\frontend ^&^& npm install
+if not exist "node_modules" (
+  echo Frontend deps missing. Run npm install in the repo root ^(npm workspaces^).
   exit /b 1
 )
 
-cd src\frontend
+cd apps\desktop
 call npm run desktop

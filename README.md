@@ -73,15 +73,13 @@ the standard build tools on Linux.
 python -m venv .venv
 .venv/Scripts/python -m pip install -e ".[desktop,dev]"  # Windows
 .venv/bin/python -m pip install -e ".[desktop,dev]"      # macOS/Linux
-cd src/frontend
-npm install
-cd ../..
+npm install    # in the repo root: npm workspaces install every app and package
 ```
 
 Run the app in development:
 
 ```text
-cd src/frontend
+cd apps/desktop
 npm run desktop
 ```
 
@@ -92,7 +90,7 @@ Build the native installer for the current OS:
 .venv/bin/python -m scripts.build_desktop
 ```
 
-Installers are written below `src/frontend/src-tauri/target/release/bundle/`:
+Installers are written below `apps/desktop/src-tauri/target/release/bundle/`:
 NSIS on Windows, DMG on Apple Silicon macOS, and AppImage plus deb on x64 Linux.
 
 ## Development
@@ -101,7 +99,7 @@ NSIS on Windows, DMG on Apple Silicon macOS, and AppImage plus deb on x64 Linux.
 .venv/Scripts/python -m pytest
 .venv/Scripts/python -m ruff check .
 .venv/Scripts/python -m mypy src
-cd src/frontend
+cd apps/desktop
 npm run check
 npm run build
 cd src-tauri
@@ -129,7 +127,7 @@ and attaches them to one draft release for review.
 - [docs/docket.md](docs/docket.md): triaged bugs and release follow-up
 - [docs/notes.md](docs/notes.md): append-only implementation history
 - [docs/AGENTS.md](docs/AGENTS.md): contributor contract
-- [src/frontend/README.md](src/frontend/README.md): frontend and Tauri shell
+- [apps/desktop/README.md](apps/desktop/README.md): frontend and Tauri shell
 
 ## License
 

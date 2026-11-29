@@ -13,10 +13,10 @@ if [ ! -x "$dev_python" ]; then
   exit 1
 fi
 
-if [ ! -d src/frontend/node_modules ]; then
-  echo "Frontend deps missing. Run: cd src/frontend && npm install" >&2
+if [ ! -d node_modules ]; then
+  echo "Frontend deps missing. Run npm install in the repo root (npm workspaces)." >&2
   exit 1
 fi
 
-cd src/frontend
+cd apps/desktop
 exec npm run desktop

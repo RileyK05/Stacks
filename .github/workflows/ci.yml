@@ -135,18 +135,18 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: |
-            src/frontend/package-lock.json
+            package-lock.json
             src/office-addin/package-lock.json
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          workspaces: src/frontend/src-tauri
+          workspaces: apps/desktop/src-tauri
       - name: Install
         run: |
           python -m pip install -e . -c constraints.txt
-          npm ci --prefix src/frontend
+          npm ci
           npm ci --prefix src/office-addin
       - name: Linux Tauri libraries
         if: runner.os == 'Linux'
@@ -159,11 +159,11 @@ jobs:
       - name: API types
         run: |
           python -m scripts.dump_openapi runs/openapi.json
-          cd src/frontend && OPENAPI_FILE=../../runs/openapi.json npm run gen:api
+          cd apps/desktop && OPENAPI_FILE=../../runs/openapi.json npm run gen:api
       - name: svelte-check
-        run: npm run check --prefix src/frontend
+        run: npm run check --prefix apps/desktop
       - name: Editor recovery behavior
-        run: npm test --prefix src/frontend
+        run: npm test --prefix apps/desktop
       # The pane is plain JS: type-check it against Microsoft's Office.js
       # types (an Office API that doesn't exist fails here, not in Word)
       # and run its logic tests.
@@ -173,7 +173,7 @@ jobs:
           npm test --prefix src/office-addin
       # The shell embeds the built SPA, so the build comes before clippy.
       - name: Build SPA
-        run: npm run build --prefix src/frontend
+        run: npm run build --prefix apps/desktop
       - name: Clippy
-        working-directory: src/frontend/src-tauri
+        working-directory: apps/desktop/src-tauri
         run: cargo clippy --all-targets --locked -- -D warnings

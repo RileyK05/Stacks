@@ -88,9 +88,9 @@ python_version = "3.12"
 strict = true
 explicit_package_bases = true
 mypy_path = "."
-# The frontend holds no Python of ours, only the packaged backend copy
-# that scripts/build_desktop.py drops into src-tauri/backend/.
-exclude = ["^src/frontend/"]
+# The apps hold no Python of ours, only the packaged backend copy that
+# scripts/build_desktop.py drops into apps/desktop/src-tauri/backend/.
+exclude = ["^apps/"]
 
 [[tool.mypy.overrides]]
 # pypdfium2 ships no type stubs; the OCR rasterizer is the only caller and

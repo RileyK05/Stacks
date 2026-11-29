@@ -4,10 +4,10 @@
 
 1. bundles the Python backend (src/backend/serve.py), its configs, SQL and
    the Office add-in's pane files into one folder with PyInstaller, placed
-   at src/frontend/src-tauri/backend/;
+   at apps/desktop/src-tauri/backend/;
 2. runs `tauri build`, which builds the SPA, compiles the shell, and packs
    both plus the backend folder into this OS's installers (BUNDLES) under
-   src/frontend/src-tauri/target/release/bundle/.
+   apps/desktop/src-tauri/target/release/bundle/.
 
 PyInstaller cannot cross-compile, so each OS builds its own installers.
 
@@ -26,7 +26,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-FRONTEND = ROOT / "src" / "frontend"
+FRONTEND = ROOT / "apps" / "desktop"
 SHELL = FRONTEND / "src-tauri"
 BACKEND_NAME = "stacks-backend"
 BUNDLE_CONFIG = SHELL / "tauri.bundle.conf.json"
