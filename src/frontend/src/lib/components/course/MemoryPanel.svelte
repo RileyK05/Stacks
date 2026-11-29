@@ -9,6 +9,8 @@
   type SuiteState = components['schemas']['SuiteState'];
   type Method = NonNullable<components['schemas']['CoreMemory']['preferred_method']>;
   let memory = $state<Learning | null>(null);
+  const calibration = $derived(memory?.calibration ?? []);
+  const patterns = $derived(memory?.misconceptions ?? []);
   let detail = $state<SuiteState | null>(null);
   let error = $state('');
   let busy = $state(false);
@@ -89,6 +91,49 @@
     <section class="rounded-xl border border-line p-4">
       <h3 class="font-semibold text-fg">COURSE memory · demonstrated capabilities</h3>
       <p class="mt-1 text-xs text-muted">Scores are estimates supported by practice. Unchecked capabilities are unknown. Repeating revealed questions does not establish proficiency.</p>
+      {#if calibration.length}
+        <div class="mt-4 rounded-lg border border-line bg-surface-2/60 p-3">
+          <h4 class="text-sm font-medium text-fg">Confidence and outcomes</h4>
+          <p class="mt-1 text-xs text-muted">A confident miss is a wrong model the student trusts, so it comes first. Confidence never changes the score.</p>
+          <div class="mt-3 flex flex-col gap-2">
+            {#each calibration.slice(0, 6) as cell}
+              <div class="rounded-md border border-line bg-surface px-3 py-2 text-xs">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <p class="font-medium text-fg">{cell.topic} · {cell.capability}</p>
+                  {#if cell.confident_wrong > 0}
+                    <span class="rounded-full bg-warning-soft px-2 py-0.5 font-semibold text-warning-text">
+                      {cell.confident_wrong} confident miss{cell.confident_wrong === 1 ? '' : 'es'}
+                    </span>
+                  {/if}
+                </div>
+                <p class="mt-1 text-muted">
+                  Confident {cell.confident_correct} right / {cell.confident_wrong} wrong ·
+                  Unsure {cell.unsure_correct} right / {cell.unsure_wrong} wrong ·
+                  Guessing {cell.guess_correct} right / {cell.guess_wrong} wrong
+                  {#if cell.unrated}· {cell.unrated} unrated{/if}
+                </p>
+              </div>
+            {/each}
+          </div>
+        </div>
+      {/if}
+      {#if patterns.length}
+        <div class="mt-4 rounded-lg border border-line bg-surface-2/60 p-3">
+          <h4 class="text-sm font-medium text-fg">Recurring patterns</h4>
+          <p class="mt-1 text-xs text-muted">Small, source-linked labels for why answers missed. They guide review and never change a score.</p>
+          <ul class="mt-3 flex flex-col gap-2">
+            {#each patterns.slice(0, 6) as pattern}
+              <li class="rounded-md border border-line bg-surface px-3 py-2 text-xs">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <span class="font-medium text-fg">{pattern.label}</span>
+                  <span class="text-subtle">{pattern.count}× · {pattern.topic} · {pattern.capability}</span>
+                </div>
+                {#if pattern.example}<p class="mt-1 text-muted">{pattern.example}</p>{/if}
+              </li>
+            {/each}
+          </ul>
+        </div>
+      {/if}
       {#if !memory.targets.length}<p class="mt-3 text-sm text-muted">No recorded practice yet.</p>{/if}
       {#each memory.targets as target}
         <details class="mt-3 rounded-lg bg-surface-2 p-3">
@@ -137,6 +182,11 @@
               {#if question.format === 'short_answer'}
                 <p class="whitespace-pre-wrap text-muted">Answered: {typeof written === 'string' ? written : ''}</p>
                 {#if question.expected}<p class="whitespace-pre-wrap text-muted">Expected: {question.expected}</p>{/if}
+                {#if detail.latest_run.points_possible?.[index]}
+                  <p class="text-xs font-medium text-fg-soft">
+                    Points: {detail.latest_run.points_earned?.[index] ?? 0}/{detail.latest_run.points_possible[index]}
+                  </p>
+                {/if}
                 {#if detail.latest_run.results[index] === null}
                   <p class="mt-2 text-xs text-muted">Excluded from scoring.</p>
                 {:else}

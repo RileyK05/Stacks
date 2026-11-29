@@ -45,10 +45,14 @@ def _suite(course_id: UUID, chunk: UUID, *, suffix: str = "", method=None):
     return suite_id
 
 
-def _submit(client, course_id, suite_id, answers, *, run_id=None, helped=None):
+def _submit(
+    client, course_id, suite_id, answers, *, run_id=None, helped=None, confidence=None
+):
     body = {"run_id": str(run_id or uuid4()), "answers": answers}
     if helped is not None:
         body["helped"] = helped
+    if confidence is not None:
+        body["confidence"] = confidence
     return client.post(f"/courses/{course_id}/practice/{suite_id}/runs", json=body)
 
 
@@ -627,6 +631,11 @@ def test_upgrade_keeps_capability_history_and_only_valid_method_associations(
         "028",
         "029",
         "030",
+        "031",
+        "032",
+        "033",
+        "034",
+        "035",
     ]
     with connection() as conn:
         observations = inspection.rows(conn, "observations", course_id=course.course_id)

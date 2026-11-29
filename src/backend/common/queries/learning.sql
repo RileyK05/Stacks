@@ -22,6 +22,12 @@ SELECT * FROM practice_runs WHERE course_id = :course_id ORDER BY created_at DES
 SELECT * FROM practice_runs WHERE course_id = :course_id AND run_id = :run_id;
 
 -- name: create_run
+INSERT OR IGNORE INTO practice_runs(run_id, suite_id, course_id, answers, helped, requested_help, confidence, policy_version)
+VALUES(:run_id, :suite_id, :course_id, :answers, :helped, :requested_help, :confidence, :policy_version);
+
+-- name: create_run_legacy
+-- Before migration 031 (or a client that sends no ratings): the confidence
+-- column keeps its default.
 INSERT OR IGNORE INTO practice_runs(run_id, suite_id, course_id, answers, helped, requested_help, policy_version)
 VALUES(:run_id, :suite_id, :course_id, :answers, :helped, :requested_help, :policy_version);
 
@@ -47,7 +53,19 @@ answer = excluded.answer, reason = excluded.reason, updated_at = now_utc();
 -- name: observations
 SELECT * FROM learning_observations WHERE course_id = :course_id ORDER BY created_at, observation_id;
 
+-- name: observation_for_run
+SELECT * FROM learning_observations
+WHERE run_ref = :run_ref AND question_index = :question_index;
+
 -- name: create_observation
+INSERT INTO learning_observations(observation_id, course_id, run_ref, suite_ref,
+question_index, fingerprint, topic, capability, correct, helped, fresh, method, evidence,
+confidence)
+VALUES(:observation_id, :course_id, :run_ref, :suite_ref, :question_index, :fingerprint,
+:topic, :capability, :correct, :helped, :fresh, :method, :evidence, :confidence);
+
+-- name: create_observation_legacy
+-- Before migration 031, or for an answer the student did not rate.
 INSERT INTO learning_observations(observation_id, course_id, run_ref, suite_ref,
 question_index, fingerprint, topic, capability, correct, helped, fresh, method, evidence)
 VALUES(:observation_id, :course_id, :run_ref, :suite_ref, :question_index, :fingerprint,
@@ -102,14 +120,15 @@ INSERT INTO practice_suites(suite_id, course_id, title, questions, evidence, ori
 VALUES(:suite_id, :course_id, :title, :questions, :evidence, :origin, :method, :created_at);
 
 -- name: import_run
-INSERT INTO practice_runs(run_id, suite_id, course_id, answers, helped, requested_help, policy_version, created_at)
-VALUES(:run_id, :suite_id, :course_id, :answers, :helped, :requested_help, :policy_version, :created_at);
+INSERT INTO practice_runs(run_id, suite_id, course_id, answers, helped, requested_help, confidence, policy_version, created_at)
+VALUES(:run_id, :suite_id, :course_id, :answers, :helped, :requested_help, :confidence, :policy_version, :created_at);
 
 -- name: import_observation
 INSERT INTO learning_observations(observation_id, course_id, run_ref, suite_ref,
-question_index, fingerprint, topic, capability, correct, helped, fresh, method, evidence, created_at)
+question_index, fingerprint, topic, capability, correct, helped, fresh, method, evidence,
+confidence, created_at)
 VALUES(:observation_id, :course_id, :run_ref, :suite_ref, :question_index, :fingerprint,
-:topic, :capability, :correct, :helped, :fresh, :method, :evidence, :created_at);
+:topic, :capability, :correct, :helped, :fresh, :method, :evidence, :confidence, :created_at);
 
 -- name: import_experiment
 INSERT INTO learning_experiments(experiment_id, course_id, message_ref, topic, capability,

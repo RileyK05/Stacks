@@ -29,6 +29,24 @@ class PracticePolicy(BaseModel):
     method_exploration_interval: int = Field(ge=2)
 
 
+class ProbePolicy(BaseModel):
+    question_count: int = Field(ge=1, le=10)
+    minimum_questions: int = Field(ge=1, le=10)
+    stale_days: int = Field(ge=1)
+    candidate_limit: int = Field(ge=5, le=100)
+
+
+class FlashcardPolicy(BaseModel):
+    max_interval_days: int = Field(ge=1, le=3650)
+    initial_ease: float = Field(ge=1.3, le=3.0)
+
+
+class MisconceptionPolicy(BaseModel):
+    model_assisted: bool = True
+    max_model_labels: int = Field(ge=0, le=10)
+    labels: dict[str, str]
+
+
 class SupportPolicy(BaseModel):
     claim_seconds: int = Field(ge=30)
     feedback_items: int = Field(ge=1, le=20)
@@ -41,6 +59,9 @@ class LearningPolicy(BaseModel):
     scoring: ScoringPolicy
     practice: PracticePolicy
     methods: dict[str, str]
+    probes: ProbePolicy
+    flashcards: FlashcardPolicy
+    misconceptions: MisconceptionPolicy
     support: SupportPolicy
 
 
@@ -51,5 +72,8 @@ def load_learning_policy() -> LearningPolicy:
         scoring=raw["scoring"],
         practice=raw["practice"],
         methods=raw["methods"],
+        probes=raw["probes"],
+        flashcards=raw["flashcards"],
+        misconceptions=raw["misconceptions"],
         support=raw["support"],
     )

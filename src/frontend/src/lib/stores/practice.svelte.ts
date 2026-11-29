@@ -7,6 +7,12 @@ type PracticeRun = components['schemas']['PracticeRun'];
 type PracticeHelp = components['schemas']['PracticeHelp'];
 type ContentFeedback = components['schemas']['ContentFeedback'];
 export type FeedbackTarget = 'question' | 'hint' | 'explain';
+export type Confidence = 'guess' | 'unsure' | 'confident';
+export const CONFIDENCE_OPTIONS: { value: Confidence; label: string }[] = [
+  { value: 'guess', label: 'Guessing' },
+  { value: 'unsure', label: 'Unsure' },
+  { value: 'confident', label: 'Confident' }
+];
 
 export interface PracticeContext {
   courseId: string;
@@ -19,6 +25,7 @@ export class PracticeSession {
   questions = $state<PracticeQuestion[]>([]);
   responses = $state<(number | string | null)[]>([]);
   helped = $state<boolean[]>([]);
+  confidence = $state<(Confidence | null)[]>([]);
   submitted = $state(false);
   loading = $state(false);
   saving = $state(false);
@@ -27,7 +34,9 @@ export class PracticeSession {
   error = $state('');
   practiceId = $state<string | null>(null);
   run = $state<PracticeRun | null>(null);
-  evidence = $state<{ filename: string; label: string }[]>([]);
+  evidence = $state<
+    { filename: string; label: string; source_id?: string; course_id?: string; chunk_id?: string }[]
+  >([]);
   passages = $state<string[]>([]);
   assistance = $state<(PracticeHelp | null)[]>([]);
   supportErrors = $state<string[]>([]);
@@ -45,6 +54,7 @@ export class PracticeSession {
     this.practiceId = practiceId;
     this.responses = questions.map(() => null);
     this.helped = questions.map(() => false);
+    this.confidence = questions.map(() => null);
   }
 
   get answeredAll(): boolean {
@@ -62,6 +72,23 @@ export class PracticeSession {
     return this.run?.correct_answers[index] ?? (this.run?.results[index] === null ? null : this.questions[index].answer);
   }
 
+  /** A follow-up that asks about the questions this attempt missed. */
+  missedFollowUp(): string | null {
+    const missed = this.questions.flatMap((question, index) => {
+      if (this.run?.results[index] !== false) return [];
+      const picked = this.responses[index];
+      if (question.format === 'short_answer') {
+        if (typeof picked !== 'string') return [];
+        return [`"${question.prompt}" — I wrote "${picked}". The expected answer is "${question.expected ?? ''}". Help me see which required points I missed.`];
+      }
+      const key = this.correctAnswer(index);
+      const options = question.options ?? [];
+      if (typeof picked !== 'number' || key === null) return [];
+      return [`"${question.prompt}" — I picked "${options[picked]}"; the current key says "${options[key]}". Check the key against the source and help me reason through it.`];
+    });
+    return missed.length ? missed.join(' ') : null;
+  }
+
   get score(): number {
     return this.run?.results.filter((result) => result === true).length ?? 0;
   }
@@ -72,6 +99,10 @@ export class PracticeSession {
 
   write(questionIndex: number, text: string): void {
     if (!this.submitted && !this.saving && !this.submissionPending) this.responses[questionIndex] = text;
+  }
+
+  setConfidence(questionIndex: number, value: Confidence | null): void {
+    if (!this.submitted && !this.saving && !this.submissionPending) this.confidence[questionIndex] = value;
   }
 
   connect(courseId: string): Promise<void> {
@@ -92,13 +123,20 @@ export class PracticeSession {
       if (result.error || !result.data) throw result.error ?? new Error('Could not open the practice test.');
       this.practiceId = result.data.suite.suite_id;
       this.questions = result.data.suite.questions;
-      this.evidence = result.data.suite.evidence.map((source) => ({ filename: String(source.filename ?? 'Removed source'), label: String(source.label ?? '') }));
+      this.evidence = result.data.suite.evidence.map((source) => ({
+        filename: String(source.filename ?? 'Removed source'),
+        label: String(source.label ?? ''),
+        source_id: source.source_id ? String(source.source_id) : undefined,
+        course_id: source.course_id ? String(source.course_id) : this.courseId,
+        chunk_id: source.chunk_id ? String(source.chunk_id) : undefined
+      }));
       this.passages = result.data.suite.evidence.map((source) => String(source.text ?? 'This passage is no longer available.'));
       this.feedback = result.data.feedback ?? [];
       this.assistance = this.questions.map(() => null);
       this.supportErrors = this.questions.map(() => '');
       this.responses = this.questions.map(() => null);
       this.helped = this.questions.map(() => false);
+      this.confidence = this.questions.map(() => null);
       if (result.data.latest_run) this.restore(result.data.latest_run);
       this.ready = true;
     } catch (error) {
@@ -112,6 +150,7 @@ export class PracticeSession {
     this.run = run;
     this.responses = run.answers;
     this.helped = run.helped;
+    this.confidence = this.questions.map((_, index) => run.confidence?.[index] ?? null);
     this.submitted = true;
     this.submissionPending = false;
   }
@@ -125,7 +164,12 @@ export class PracticeSession {
     try {
       const { data, error } = await api.POST('/courses/{course_id}/practice/{suite_id}/runs', {
         params: { path: { course_id: this.courseId, suite_id: this.practiceId } },
-        body: { run_id: this.runId, answers, helped: [...this.helped] }
+        body: {
+          run_id: this.runId,
+          answers,
+          helped: [...this.helped],
+          confidence: [...this.confidence]
+        }
       });
       if (error || !data) throw error ?? new Error('Could not save the test.');
       this.restore(data);
@@ -143,6 +187,7 @@ export class PracticeSession {
     // as previously revealed, so carrying this flag forward would conflate
     // exposure with help used during this attempt.
     this.helped = this.questions.map(() => false);
+    this.confidence = this.questions.map(() => null);
     this.runId = crypto.randomUUID();
     this.submitted = false;
     this.run = null;

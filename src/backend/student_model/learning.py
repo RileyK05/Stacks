@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sqlite3
 from datetime import datetime, timedelta
 from typing import Any, cast
 from uuid import UUID, uuid4
@@ -17,10 +18,18 @@ from src.backend.common.schemas.learning import (
     PracticeRun,
     PracticeSubmission,
     PracticeSuite,
+    RunMisconception,
     TeachingMethod,
 )
 from src.backend.student_model.grading import missed_points, short_answer_correct
-from src.backend.student_model.inspection import core, experiments, rows, targets
+from src.backend.student_model.inspection import (
+    calibration,
+    core,
+    experiments,
+    misconceptions,
+    rows,
+    targets,
+)
 
 
 def evidence_for(conn: Connection, chunk_ids: tuple[UUID, ...]) -> list[dict[str, Any]]:
@@ -139,6 +148,8 @@ def run_view(conn: Connection, record: dict[str, Any]) -> PracticeRun:
     keys: list[int | None] = []
     results: list[bool | None] = []
     missed: list[list[str]] = []
+    earned: list[int | None] = []
+    possible: list[int] = []
     judged_points = record.get("judged_points") or {}
     for index, question in enumerate(test.questions):
         picked = record["answers"][index]
@@ -154,14 +165,41 @@ def run_view(conn: Connection, record: dict[str, Any]) -> PracticeRun:
             and result is not None
             and isinstance(picked, str)
         ):
-            missed.append(_written_misses(question, picked, credited))
+            missing = _written_misses(question, picked, credited)
+            missed.append(missing)
+            total = len(question.points) or 1
+            possible.append(total)
+            earned.append(max(0, total - len(missing)))
         else:
             missed.append([])
+            possible.append(
+                (len(question.points) or 1) if question.format == "short_answer" else 1
+            )
+            earned.append(None if result is None else int(result))
+    labels = load_learning_policy().misconceptions.labels
+    try:
+        mislabeled = conn.execute(
+            get("misconceptions", "for_run"), {"run_ref": record["run_id"]}
+        ).fetchall()
+    except sqlite3.OperationalError:
+        # A database from before migration 034: no labels yet.
+        mislabeled = []
     return PracticeRun(
         **record,
         correct_answers=keys,
         results=results,
         missed_points=missed,
+        points_earned=earned,
+        points_possible=possible,
+        misconceptions=[
+            RunMisconception(
+                question_index=row["question_index"],
+                pattern=row["pattern"],
+                label=labels.get(row["pattern"], row["pattern"].replace("_", " ")),
+                explanation=row["explanation"],
+            )
+            for row in mislabeled
+        ],
     )
 
 
@@ -206,6 +244,7 @@ def submit(
             existing[0]["suite_id"] != suite_id
             or existing[0]["answers"] != payload.answers
             or existing[0]["requested_help"] != requested_help
+            or (existing[0].get("confidence") or []) != payload.confidence
         ):
             raise ValueError("this submission ID already belongs to another attempt")
         return run_view(conn, existing[0])
@@ -213,6 +252,8 @@ def submit(
         raise ValueError("submit the complete test")
     if payload.helped and len(payload.helped) != len(payload.answers):
         raise ValueError("help flags must match the questions")
+    if payload.confidence and len(payload.confidence) != len(payload.answers):
+        raise ValueError("confidence ratings must match the questions")
     for pick, question in zip(payload.answers, test.questions, strict=True):
         if question.format == "short_answer":
             if not isinstance(pick, str) or not pick.strip() or len(pick) > 5000:
@@ -231,18 +272,23 @@ def submit(
         },
     ).fetchone():
         raise ValueError("wait for the hint to finish before submitting")
-    inserted = conn.execute(
-        get("learning", "create_run"),
-        {
-            "run_id": payload.run_id,
-            "suite_id": suite_id,
-            "course_id": course_id,
-            "answers": _json(payload.answers),
-            "helped": _json(requested_help),
-            "requested_help": _json(requested_help),
-            "policy_version": policy.version,
-        },
-    )
+    run_params = {
+        "run_id": payload.run_id,
+        "suite_id": suite_id,
+        "course_id": course_id,
+        "answers": _json(payload.answers),
+        "helped": _json(requested_help),
+        "requested_help": _json(requested_help),
+        "policy_version": policy.version,
+    }
+    run_query = "create_run"
+    if payload.confidence:
+        run_params["confidence"] = _json(payload.confidence)
+    else:
+        # An older database records the run without the 031 column; a client
+        # that sends no ratings gets the same behavior on a current one.
+        run_query = "create_run_legacy"
+    inserted = conn.execute(get("learning", run_query), run_params)
     if inserted.rowcount == 0:
         existing = rows(conn, "run", course_id=course_id, run_id=payload.run_id)
         if not existing:
@@ -293,6 +339,7 @@ def submit(
         )
         fresh = fingerprint not in seen
         seen.add(fingerprint)
+        rating = payload.confidence[index] if payload.confidence else None
         observation_id = uuid4()
         if question.format == "short_answer":
             selected = picked if isinstance(picked, str) else ""
@@ -316,25 +363,28 @@ def submit(
             "helped": helped,
             "teaching_context": test.origin.get("teaching_context"),
             "fresh": fresh,
+            "confidence": rating,
         }
-        conn.execute(
-            get("learning", "create_observation"),
-            {
-                "observation_id": observation_id,
-                "course_id": course_id,
-                "run_ref": payload.run_id,
-                "suite_ref": suite_id,
-                "question_index": index,
-                "fingerprint": fingerprint,
-                "topic": question.topic.strip() or question.prompt,
-                "capability": question.capability,
-                "correct": correct,
-                "helped": helped,
-                "fresh": fresh,
-                "method": test.method,
-                "evidence": _json(evidence),
-            },
-        )
+        observation_params = {
+            "observation_id": observation_id,
+            "course_id": course_id,
+            "run_ref": payload.run_id,
+            "suite_ref": suite_id,
+            "question_index": index,
+            "fingerprint": fingerprint,
+            "topic": question.topic.strip() or question.prompt,
+            "capability": question.capability,
+            "correct": correct,
+            "helped": helped,
+            "fresh": fresh,
+            "method": test.method,
+            "evidence": _json(evidence),
+        }
+        observation_query = "create_observation_legacy"
+        if rating is not None:
+            observation_params["confidence"] = rating
+            observation_query = "create_observation"
+        conn.execute(get("learning", observation_query), observation_params)
         if test.method:
             conn.execute(
                 get("learning", "core_observation"),
@@ -371,6 +421,8 @@ def view(conn: Connection, course_id: UUID) -> LearningView:
         experiments=experiments(conn, course_id),
         runs=[run_view(conn, r) for r in rows(conn, "runs", course_id=course_id)],
         core=core(conn),
+        calibration=calibration(conn, course_id),
+        misconceptions=misconceptions(conn, course_id),
     )
 
 

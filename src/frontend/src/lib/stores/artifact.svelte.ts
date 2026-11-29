@@ -57,6 +57,8 @@ export interface QuizContent {
   questions: QuizQuestion[];
 }
 export interface Flashcard {
+  /** Stable review identity, assigned on save for cards that predate ids. */
+  id?: string;
   front: string;
   back: string;
   sources: number[];

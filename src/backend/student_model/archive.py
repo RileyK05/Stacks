@@ -10,6 +10,7 @@ from src.backend.common.db import Connection
 from src.backend.common.queries import get
 from src.backend.common.schemas.learning import (
     Capability,
+    Confidence,
     ContentFeedback,
     LearningExperiment,
     PracticeHelp,
@@ -32,6 +33,7 @@ class Observation(BaseModel):
     topic: str = Field(min_length=1, max_length=5000)
     capability: Capability
     correct: bool | None
+    confidence: Confidence | None = None
     helped: bool
     fresh: bool
     method: TeachingMethod | None
@@ -154,6 +156,7 @@ def import_learning(
             "answers",
             "helped",
             "requested_help",
+            "confidence",
         ):
             if key in values and isinstance(values[key], (list, dict)):
                 values[key] = json.dumps(evidence(values[key]), default=str)

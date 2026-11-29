@@ -1,18 +1,26 @@
 <script lang="ts">
   import { untrack } from 'svelte';
+  import { api } from '$lib/api/client';
+  import type { components } from '$lib/api/schema';
   import Button from '$lib/components/Button.svelte';
   import Icon from '$lib/components/Icon.svelte';
   import RichText from '$lib/components/RichText.svelte';
   import type { FlashcardsContent } from '$lib/stores/artifact.svelte';
+
+  type Queue = components['schemas']['FlashcardQueue'];
+  type QueueCard = Queue['cards'][number];
+  type Rating = 'again' | 'hard' | 'good' | 'easy';
 
   interface Props {
     deck: FlashcardsContent;
     editable?: boolean;
     onchange: () => void;
     oncite?: (n: number) => void;
+    courseId?: string;
+    artifactId?: string;
   }
 
-  let { deck, editable = true, onchange, oncite }: Props = $props();
+  let { deck, editable = true, onchange, oncite, courseId, artifactId }: Props = $props();
 
   let mode = $state<'study' | 'edit'>('study');
   let order = $state<number[]>([]);
@@ -20,6 +28,22 @@
   let flipped = $state(false);
   let again = $state<Set<number>>(new Set());
   let previousCards = '';
+
+  let queue = $state<Queue | null>(null);
+  let queueLoading = $state(false);
+  let queueError = $state('');
+  let reviewBusy = $state(false);
+  let reviewAhead = $state(false);
+
+  const persistent = $derived(!!(courseId && artifactId));
+  const spaced = $derived(persistent && !!queue && !queueError);
+  const dueCards = $derived.by(() => {
+    if (!queue) return [] as QueueCard[];
+    return queue.cards.slice(0, queue.due_count);
+  });
+  const studyCards = $derived(
+    spaced ? (reviewAhead ? queue?.cards ?? [] : dueCards) : []
+  );
 
   $effect(() => {
     const signature = JSON.stringify(deck.cards);
@@ -33,7 +57,84 @@
     });
   });
 
-  const card = $derived(deck.cards[order[position] ?? 0]);
+  $effect(() => {
+    const currentMode = mode;
+    const currentCourse = courseId;
+    const currentArtifact = artifactId;
+    untrack(() => {
+      if (currentMode === 'study' && currentCourse && currentArtifact) {
+        void loadQueue(currentCourse, currentArtifact);
+      }
+    });
+  });
+
+  const localCard = $derived(deck.cards[order[position] ?? 0]);
+  const activeCard = $derived(spaced ? studyCards[position] : localCard);
+  const queueCard = $derived(spaced ? (activeCard as QueueCard | undefined) : undefined);
+  const card = $derived.by(() => {
+    const source = spaced ? (activeCard as QueueCard | undefined) : localCard;
+    if (!source) return undefined;
+    return { front: source.front, back: source.back, sources: source.sources ?? [] };
+  });
+  const total = $derived(spaced ? studyCards.length : order.length);
+
+  async function loadQueue(currentCourse: string, currentArtifact: string) {
+    queueLoading = true;
+    queueError = '';
+    try {
+      const { data, error } = await api.GET(
+        '/courses/{course_id}/flashcards/{artifact_id}',
+        {
+          params: {
+            path: { course_id: currentCourse, artifact_id: currentArtifact }
+          }
+        }
+      );
+      if (error || !data) throw error ?? new Error('Could not load the review schedule.');
+      queue = data;
+      position = 0;
+      flipped = false;
+    } catch (caught) {
+      queueError =
+        caught instanceof Error
+          ? caught.message
+          : 'Could not load the review schedule. Try again.';
+    } finally {
+      queueLoading = false;
+    }
+  }
+
+  async function ratePersistent(rating: Rating) {
+    if (!spaced || !queueCard || reviewBusy || !courseId || !artifactId) return;
+    const reviewedKey = queueCard.card_key;
+    reviewBusy = true;
+    queueError = '';
+    try {
+      const { error } = await api.POST(
+        '/courses/{course_id}/flashcards/{artifact_id}/review',
+        {
+          params: { path: { course_id: courseId, artifact_id: artifactId } },
+          body: { card_key: reviewedKey, rating }
+        }
+      );
+      if (error) throw error;
+      if (queue) {
+        const remaining = queue.cards.filter((item) => item.card_key !== reviewedKey);
+        queue = {
+          ...queue,
+          due_count: Math.max(0, queue.due_count - (queue.due_count > 0 ? 1 : 0)),
+          cards: remaining
+        };
+      }
+      position = 0;
+      flipped = false;
+    } catch (caught) {
+      queueError =
+        caught instanceof Error ? caught.message : 'Could not save that review. Try again.';
+    } finally {
+      reviewBusy = false;
+    }
+  }
 
   function next(knewIt: boolean) {
     const index = order[position];
@@ -57,14 +158,19 @@
   }
 
   function onKey(event: KeyboardEvent) {
-    if (mode !== 'study' || deck.cards.length === 0) return;
-    if ((event.target as HTMLElement | null)?.closest('input, textarea, select, button, a, [contenteditable="true"]')) return;
+    if (mode !== 'study' || total === 0) return;
+    if (
+      (event.target as HTMLElement | null)?.closest(
+        'input, textarea, select, button, a, [contenteditable="true"]'
+      )
+    )
+      return;
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     if (event.key === ' ') {
       event.preventDefault();
       flipped = !flipped;
-    } else if (event.key === 'ArrowRight') next(true);
-    else if (event.key === 'ArrowLeft') next(false);
+    } else if (!persistent && event.key === 'ArrowRight') next(true);
+    else if (!persistent && event.key === 'ArrowLeft') next(false);
   }
 
   function addCard() {
@@ -75,6 +181,14 @@
   function removeCard(index: number) {
     deck.cards.splice(index, 1);
     onchange();
+  }
+
+  function dueLabel(value: string | null | undefined): string {
+    if (!value) return '';
+    const due = new Date(value);
+    const days = Math.ceil((due.getTime() - Date.now()) / 86_400_000);
+    if (days <= 0) return 'Due now';
+    return `Next in ${days} day${days === 1 ? '' : 's'}`;
   }
 </script>
 
@@ -94,16 +208,42 @@
         </button>
       {/each}
     </div>
-    {#if mode === 'study' && deck.cards.length > 1}
+    {#if mode === 'study' && spaced && queue}
+      <span class="ml-auto text-xs text-subtle">
+        {queue.due_count} due · {queue.cards.length} card{queue.cards.length === 1 ? '' : 's'}
+      </span>
+    {:else if mode === 'study' && deck.cards.length > 1}
       <Button variant="ghost" size="sm" onclick={shuffle}><Icon name="refresh" class="h-3.5 w-3.5" /> Shuffle</Button>
       <span class="ml-auto text-xs text-subtle">{again.size} to review again</span>
     {/if}
   </div>
 
+  {#if queueError}
+    <p class="rounded-lg border border-danger/40 px-3 py-2 text-sm text-danger-text" role="alert">{queueError}</p>
+  {/if}
+
   {#if deck.cards.length === 0}
     <p class="rounded-xl border border-dashed border-line-strong p-6 text-center text-sm text-muted">
       No cards yet. Ask Stacks to make some from your course, or add your own.
     </p>
+  {:else if mode === 'study' && queueLoading}
+    <p class="text-sm text-muted">Loading the review schedule…</p>
+  {:else if mode === 'study' && spaced && studyCards.length === 0}
+    <div class="rounded-xl border border-dashed border-line-strong p-6 text-center">
+      <p class="text-sm font-medium text-fg">All caught up.</p>
+      <p class="mt-1 text-xs text-muted">
+        {#if queue && queue.cards.length > 0}
+          {dueLabel(queue.cards[0]?.due_at)}.
+        {:else}
+          Add a card to start reviewing.
+        {/if}
+      </p>
+      {#if queue && queue.cards.length > 0}
+        <Button variant="secondary" size="sm" class="mt-3" onclick={() => { reviewAhead = true; position = 0; }}>
+          Review ahead
+        </Button>
+      {/if}
+    </div>
   {:else if mode === 'study' && card}
     <button
       type="button"
@@ -112,8 +252,13 @@
       aria-label={flipped ? 'Show the front' : 'Show the back'}
     >
       <span class="absolute left-4 top-3 text-[11px] font-semibold uppercase tracking-wider text-subtle">
-        {flipped ? 'Back' : 'Front'} · {position + 1}/{order.length}
+        {flipped ? 'Back' : 'Front'} · {position + 1}/{total}
       </span>
+      {#if spaced && queueCard}
+        <span class="absolute right-4 top-3 text-[10px] text-subtle">
+          {queueCard.is_new ? 'New' : dueLabel(queueCard.due_at)}
+        </span>
+      {/if}
       <RichText text={flipped ? card.back : card.front} class={flipped ? 'text-[16px]' : 'font-display text-2xl text-fg'} />
       {#if flipped && card.sources.length > 0}
         <span class="mt-3 flex gap-1">
@@ -123,11 +268,31 @@
         </span>
       {/if}
     </button>
-    <div class="flex items-center justify-center gap-2">
-      <Button variant="secondary" onclick={() => next(false)}>Again <kbd class="ml-1 text-[10px] text-subtle">←</kbd></Button>
-      <Button variant="ghost" onclick={() => (flipped = !flipped)}>Flip <kbd class="ml-1 text-[10px] text-subtle">Space</kbd></Button>
-      <Button onclick={() => next(true)}>Got it <kbd class="ml-1 text-[10px] opacity-70">→</kbd></Button>
-    </div>
+    {#if spaced}
+      <div class="flex flex-wrap items-center justify-center gap-2">
+        <Button variant="secondary" onclick={() => void ratePersistent('again')} disabled={reviewBusy}>
+          Again
+        </Button>
+        <Button variant="secondary" onclick={() => void ratePersistent('hard')} disabled={reviewBusy}>
+          Hard
+        </Button>
+        <Button variant="ghost" onclick={() => void ratePersistent('good')} disabled={reviewBusy}>
+          Good
+        </Button>
+        <Button onclick={() => void ratePersistent('easy')} disabled={reviewBusy}>
+          Easy
+        </Button>
+      </div>
+      <p class="text-center text-xs text-subtle">
+        Again resets the card; Hard, Good and Easy schedule it further out. Reviewing never changes your course scores.
+      </p>
+    {:else}
+      <div class="flex items-center justify-center gap-2">
+        <Button variant="secondary" onclick={() => next(false)}>Again <kbd class="ml-1 text-[10px] text-subtle">←</kbd></Button>
+        <Button variant="ghost" onclick={() => (flipped = !flipped)}>Flip <kbd class="ml-1 text-[10px] text-subtle">Space</kbd></Button>
+        <Button onclick={() => next(true)}>Got it <kbd class="ml-1 text-[10px] opacity-70">→</kbd></Button>
+      </div>
+    {/if}
   {:else}
     <div class="flex flex-col gap-2">
       {#each deck.cards as item, index (index)}

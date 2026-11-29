@@ -1,20 +1,35 @@
 <script lang="ts">
   import { untrack } from 'svelte';
+  import { goto } from '$app/navigation';
   import { page } from '$app/state';
-  import type { QuizSession } from '$lib/stores/workspace.svelte';
+  import { api } from '$lib/api/client';
+  import {
+    CONFIDENCE_OPTIONS,
+    type Confidence,
+    type PracticeSession
+  } from '$lib/stores/practice.svelte';
   import Button from './Button.svelte';
   import Icon from './Icon.svelte';
   import SourceChips, { type SourceRef } from './SourceChips.svelte';
   import QuizFeedback from './QuizFeedback.svelte';
 
   interface Props {
-    session: QuizSession;
+    session: PracticeSession;
     sources: (SourceRef | null)[];
     onfollowup?: (question: string) => void;
     courseId?: string;
+    requireConfidence?: boolean;
+    allowHelp?: boolean;
   }
 
-  let { session, sources, onfollowup, courseId = page.params.id ?? '' }: Props = $props();
+  let {
+    session,
+    sources,
+    onfollowup,
+    courseId = page.params.id ?? '',
+    requireConfidence = false,
+    allowHelp = true
+  }: Props = $props();
   $effect(() => {
     const current = session;
     const course = courseId;
@@ -37,6 +52,70 @@
   }
   const assessed = $derived(session.run?.results.filter((result) => result !== null).length ?? questions.length);
   const perfect = $derived(session.submitted && assessed > 0 && session.score === assessed);
+  const pointsEarned = $derived(
+    (session.run?.points_earned ?? []).reduce(
+      (total: number, value) => total + (value ?? 0),
+      0
+    )
+  );
+  const pointsPossible = $derived(
+    (session.run?.points_possible ?? []).reduce((total, value) => total + value, 0)
+  );
+  const missedCount = $derived(
+    session.run?.results.filter((result) => result === false).length ?? 0
+  );
+  let cardsBusy = $state(false);
+  let cardsError = $state('');
+  async function createFlashcards() {
+    const run = session.run;
+    if (!run || cardsBusy) return;
+    cardsBusy = true;
+    cardsError = '';
+    try {
+      const { data, error } = await api.POST(
+        '/courses/{course_id}/practice/runs/{run_id}/flashcards',
+        {
+          params: {
+            path: { course_id: courseId, run_id: run.run_id }
+          }
+        }
+      );
+      if (error || !data) throw error ?? new Error('Could not create the deck.');
+      await goto(`/courses/${courseId}/artifacts/${data.artifact_id}`);
+    } catch (caught) {
+      cardsError =
+        caught instanceof Error
+          ? caught.message
+          : 'Could not create the deck. Try again.';
+    } finally {
+      cardsBusy = false;
+    }
+  }
+  const misconceptionByIndex = $derived(
+    new Map(
+      (session.run?.misconceptions ?? []).map((item) => [
+        item.question_index,
+        item
+      ])
+    )
+  );
+  const confidentMisses = $derived(
+    questions.filter(
+      (_, index) =>
+        session.run?.results[index] === false && session.confidence[index] === 'confident'
+    ).length
+  );
+  const confidenceLabels = Object.fromEntries(
+    CONFIDENCE_OPTIONS.map((option) => [option.value, option.label])
+  ) as Record<Confidence, string>;
+  const confidenceComplete = $derived(
+    questions.every((_, index) => session.confidence[index] != null)
+  );
+  const confidenceStyles: Record<Confidence, string> = {
+    guess: 'border-warning/40 bg-warning-soft text-warning-text',
+    unsure: 'border-line-strong bg-surface-3 text-fg',
+    confident: 'border-accent/45 bg-accent-soft text-accent-text'
+  };
 
   type OptionState = 'idle' | 'picked' | 'correct' | 'wrong' | 'dim';
 
@@ -92,7 +171,15 @@
           {#if session.run?.helped.some(Boolean)}
             {session.run.helped.filter(Boolean).length} assisted answer(s); these do not count as independent practice.
           {/if}
+          {#if confidentMisses > 0}
+            {confidentMisses} confident miss{confidentMisses === 1 ? '' : 'es'} — review {confidentMisses === 1 ? 'that one' : 'those'} first.
+          {/if}
         </p>
+        {#if pointsPossible > 0}
+          <p class="mt-1 text-xs font-medium text-fg-soft">
+            {pointsEarned}/{pointsPossible} points
+          </p>
+        {/if}
       </div>
     </div>
   {/if}
@@ -117,6 +204,11 @@
             <p class="text-sm text-success-text">Your answer covers the required points.</p>
           {:else if session.run?.results[questionIndex] === false}
             <p class="text-sm text-danger-text">Missing: {missed.join('; ') || 'a required point'}</p>
+          {/if}
+          {#if session.run?.points_possible?.[questionIndex]}
+            <p class="text-xs font-medium text-fg-soft">
+              Points: {session.run.points_earned?.[questionIndex] ?? 0}/{session.run.points_possible[questionIndex]}
+            </p>
           {/if}
           {#if question.expected && session.run?.results[questionIndex] !== null}
             <p class="whitespace-pre-wrap text-sm text-fg-soft [overflow-wrap:anywhere]">Expected answer: {question.expected}</p>
@@ -157,9 +249,55 @@
           <span class="min-w-0 flex-1 whitespace-pre-wrap pt-0.5 leading-snug [overflow-wrap:anywhere]">{option}</span>
         </button>
       {/each}
+      {#if !session.submitted}
+        <div class="flex flex-wrap items-center gap-2 rounded-lg border border-line/70 bg-surface-2/50 px-3 py-2">
+          <span class="text-xs font-medium text-muted">Before you submit — how sure are you?</span>
+          <div class="flex flex-wrap items-center gap-1">
+            {#each CONFIDENCE_OPTIONS as option (option.value)}
+              <button
+                type="button"
+                aria-pressed={session.confidence[questionIndex] === option.value}
+                onclick={() =>
+                  session.setConfidence(
+                    questionIndex,
+                    session.confidence[questionIndex] === option.value ? null : option.value
+                  )}
+                disabled={!session.ready || session.saving || session.submissionPending}
+                class={`rounded-md border px-2 py-1 text-[11px] font-medium transition-colors disabled:opacity-40 ${
+                  session.confidence[questionIndex] === option.value
+                    ? confidenceStyles[option.value]
+                    : 'border-line bg-surface text-muted hover:border-line-strong hover:text-fg'
+                }`}
+              >
+                {option.label}
+              </button>
+            {/each}
+          </div>
+        </div>
+      {/if}
       {#if session.submitted}
         {#if session.run?.results[questionIndex] === null}
           <p class="text-sm text-muted">This question is flagged and does not affect memory.</p>
+        {/if}
+        {#if session.confidence[questionIndex]}
+          <p class="text-xs text-subtle">
+            You felt {confidenceLabels[session.confidence[questionIndex]!].toLowerCase()}.
+            {#if session.run?.results[questionIndex] === false && session.confidence[questionIndex] === 'confident'}
+              <span class="font-medium text-warning-text">This is a confident miss — worth reviewing first.</span>
+            {:else if session.run?.results[questionIndex] === true && session.confidence[questionIndex] === 'guess'}
+              <span class="font-medium text-warning-text">A guess that landed — verify it again later.</span>
+            {/if}
+          </p>
+        {/if}
+        {#if misconceptionByIndex.get(questionIndex)}
+          {@const pattern = misconceptionByIndex.get(questionIndex)!}
+          <p class="mt-1 flex gap-2 rounded-lg border border-warning/30 bg-warning-soft/50 px-3 py-2.5 text-[13px] leading-relaxed text-fg-soft">
+            <Icon name="target" class="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning-text" />
+            <span class="min-w-0">
+              <span class="font-medium text-fg">Likely pattern: {pattern.label}</span>
+              <span class="block text-muted">{pattern.explanation}</span>
+            </span>
+          </p>
         {/if}
         {#if question.explanation}
           <p class="mt-1 flex gap-2 rounded-lg bg-surface-2 px-3 py-2.5 text-[13px] leading-relaxed text-muted">
@@ -172,9 +310,11 @@
       {:else}
         <label class="flex gap-2 text-xs text-muted"><input type="checkbox" bind:checked={session.helped[questionIndex]} disabled={session.saving || session.submissionPending || !session.ready} /> I used help or notes</label>
       {/if}
-      <Button variant="secondary" size="sm" class="self-start" onclick={() => session.requestHelp(questionIndex)} disabled={!session.ready || session.saving || session.submissionPending || session.helping || session.assistance[questionIndex]?.kind === (session.submitted ? 'explain' : 'hint')}>
-        {session.helpIndex === questionIndex ? 'Preparing…' : session.submitted ? 'Explain' : 'Hint'}
-      </Button>
+      {#if allowHelp}
+        <Button variant="secondary" size="sm" class="self-start" onclick={() => session.requestHelp(questionIndex)} disabled={!session.ready || session.saving || session.submissionPending || session.helping || session.assistance[questionIndex]?.kind === (session.submitted ? 'explain' : 'hint')}>
+          {session.helpIndex === questionIndex ? 'Preparing…' : session.submitted ? 'Explain' : 'Hint'}
+        </Button>
+      {/if}
       {#if session.supportErrors[questionIndex]}<p class="text-sm text-danger-text" role="alert">{session.supportErrors[questionIndex]}</p>{/if}
       {#if help && help.kind === (session.submitted ? 'explain' : 'hint')}
         <div class="flex flex-col gap-3 rounded-xl border border-line bg-surface-2 p-3">
@@ -198,11 +338,19 @@
       <Button variant="ghost" onclick={() => session.reset()} disabled={session.saving || session.helping || session.ratingBusy}>
         <Icon name="rotate-ccw" class="h-4 w-4" /> Try again
       </Button>
-      {#if followUp && onfollowup}
-        <Button variant="soft" onclick={() => onfollowup(followUp)}>
-          <Icon name="sparkles" class="h-4 w-4" /> Ask about what I missed
-        </Button>
-      {/if}
+      <div class="flex flex-wrap items-center gap-2">
+        {#if missedCount > 0}
+          <Button variant="secondary" loading={cardsBusy} onclick={createFlashcards}>
+            <Icon name="layers" class="h-4 w-4" /> Turn missed into flashcards
+          </Button>
+        {/if}
+        {#if followUp && onfollowup}
+          <Button variant="soft" onclick={() => onfollowup(followUp)}>
+            <Icon name="sparkles" class="h-4 w-4" /> Ask about what I missed
+          </Button>
+        {/if}
+      </div>
+      {#if cardsError}<p class="text-sm text-danger-text" role="alert">{cardsError}</p>{/if}
     {:else}
       <div class="flex min-w-0 flex-1 items-center gap-3">
         <div class="h-1.5 max-w-40 flex-1 overflow-hidden rounded-full bg-surface-3">
@@ -213,8 +361,22 @@
         </div>
         <p class="whitespace-nowrap text-xs text-subtle">{answered}/{questions.length} answered</p>
       </div>
-      <Button onclick={() => session.submit()} disabled={!session.answeredAll || !session.ready || session.saving || session.helping}>{session.saving ? 'Saving test…' : 'Submit answers'}</Button>
+      <Button
+        onclick={() => session.submit()}
+        disabled={!session.answeredAll || !session.ready || session.saving || session.helping || (requireConfidence && !confidenceComplete)}
+      >
+        {session.saving ? 'Saving test…' : 'Submit answers'}
+      </Button>
     {/if}
   </div>
-  <p class="text-xs text-muted">Content feedback helps improve future quizzes. It does not change your scores. Flag a wrong or ambiguous question to exclude it from assessment.</p>
+  <p class="text-xs text-muted">
+    {#if !session.submitted}
+      {#if requireConfidence}
+        Rate every question before submitting. Confidence never changes your score; it only decides what to review first.
+      {:else}
+        Confidence ratings are optional and never change your score; they only decide what to review first.
+      {/if}
+    {/if}
+    Content feedback helps improve future quizzes. It does not change your scores. Flag a wrong or ambiguous question to exclude it from assessment.
+  </p>
 </div>

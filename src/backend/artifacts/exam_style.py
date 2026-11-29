@@ -23,7 +23,7 @@ from src.backend.common.db import connection
 from src.backend.common.embeddings_config import load_embedding_policy
 from src.backend.common.prompt_registry import grounded_prompt, load_prompt
 from src.backend.ingest import extract
-from src.backend.ingest.ocr_pages import split_ocr_pages
+from src.backend.ingest.ocr_pages import OCR_PROMPT, split_ocr_pages
 from src.backend.ingest.pipeline import is_transient_error
 from src.backend.retrieval import funnel
 from src.backend.retrieval.config import load_retrieval_policy
@@ -147,7 +147,7 @@ def _transcribe(
     try:
         result = provider.generate(
             "ocr",
-            load_prompt("ocr"),
+            load_prompt(OCR_PROMPT),
             course_id=course_id,
             images=images,
         )
@@ -158,7 +158,7 @@ def _transcribe(
         # once instead of failing the whole request (R5-NEW-s).
         result = provider.generate(
             "ocr",
-            load_prompt("ocr"),
+            load_prompt(OCR_PROMPT),
             course_id=course_id,
             images=images,
         )

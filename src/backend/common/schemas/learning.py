@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 Capability = Literal[
     "recognition", "explanation", "application", "counterexample", "transfer"
 ]
+Confidence = Literal["guess", "unsure", "confident"]
 TeachingMethod = Literal[
     "step_by_step", "worked_example", "analogy", "visual_structure"
 ]
@@ -113,6 +114,16 @@ class PracticeSubmission(BaseModel):
     run_id: UUID
     answers: list[int | str] = Field(min_length=1, max_length=100)
     helped: list[bool] = Field(default_factory=list, max_length=100)
+    # One rating per answer, or empty for a client that did not ask. A null
+    # entry means the student skipped the rating for that question.
+    confidence: list[Confidence | None] = Field(default_factory=list, max_length=100)
+
+
+class RunMisconception(BaseModel):
+    question_index: int
+    pattern: str
+    label: str
+    explanation: str
 
 
 class PracticeRun(BaseModel):
@@ -121,12 +132,19 @@ class PracticeRun(BaseModel):
     course_id: UUID
     answers: list[int | str]
     helped: list[bool]
+    confidence: list[Confidence | None] = Field(default_factory=list)
+    misconceptions: list[RunMisconception] = Field(default_factory=list)
     policy_version: str
     created_at: datetime
     results: list[bool | None]
     correct_answers: list[int | None]
     # Required points a short answer did not cover. Empty for other questions.
     missed_points: list[list[str]] = Field(default_factory=list)
+    # Partial credit per question. A multiple-choice question is 0 or 1; a
+    # written question is the share of its required points that were met.
+    # None means the question was excluded from assessment.
+    points_earned: list[int | None] = Field(default_factory=list)
+    points_possible: list[int] = Field(default_factory=list)
     # Points the model credited after the word matcher missed them, by
     # question index (student_model/short_answer_judge.py).
     judged_points: dict[str, list[str]] = Field(default_factory=dict)
@@ -180,11 +198,39 @@ class CoreMemory(BaseModel):
     methods: list[MethodMemory]
 
 
+class CalibrationCell(BaseModel):
+    """Fresh, independent answers grouped by what the student felt and the
+    outcome. Confidence is not a score: these counts only choose what to
+    review first."""
+
+    topic: str
+    capability: Capability
+    confident_correct: int = 0
+    confident_wrong: int = 0
+    unsure_correct: int = 0
+    unsure_wrong: int = 0
+    guess_correct: int = 0
+    guess_wrong: int = 0
+    unrated: int = 0
+
+
+class MisconceptionSummary(BaseModel):
+    pattern: str
+    label: str
+    topic: str
+    capability: Capability
+    count: int
+    last_seen: datetime
+    example: str
+
+
 class LearningView(BaseModel):
     targets: list[TargetMemory]
     experiments: list[LearningExperiment]
     runs: list[PracticeRun]
     core: CoreMemory
+    calibration: list[CalibrationCell] = Field(default_factory=list)
+    misconceptions: list[MisconceptionSummary] = Field(default_factory=list)
 
 
 class ResearchHypothesis(BaseModel):

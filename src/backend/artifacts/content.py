@@ -13,7 +13,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from pydantic import BaseModel, Field, model_validator
 from src.backend.common.citations import CITATION_RE, marker_numbers, prose_transform
@@ -149,6 +149,9 @@ class QuizContent(BaseModel):
 
 
 class Flashcard(BaseModel):
+    # Stable review identity. Older content has no id; review keys fall back
+    # to a fingerprint of the card text until the next save assigns one.
+    id: UUID | None = None
     front: str = Field(min_length=1, max_length=5_000)
     back: str = Field(min_length=1, max_length=5_000)
     sources: list[int] = Field(default_factory=list)
@@ -156,6 +159,13 @@ class Flashcard(BaseModel):
 
 class FlashcardsContent(BaseModel):
     cards: list[Flashcard] = Field(default_factory=list, max_length=1000)
+
+    @model_validator(mode="after")
+    def assign_missing_ids(self) -> FlashcardsContent:
+        for card in self.cards:
+            if card.id is None:
+                card.id = uuid4()
+        return self
 
 
 class CodeContent(BaseModel):
@@ -197,7 +207,7 @@ def validate_content(kind: str, raw: Any) -> dict[str, Any]:
     model = CONTENT_MODELS.get(kind)
     if model is None:
         raise ValueError(f"unknown artifact kind: {kind}")
-    return model.model_validate(raw).model_dump()
+    return model.model_validate(raw).model_dump(mode="json")
 
 
 # --- citations ---------------------------------------------------------

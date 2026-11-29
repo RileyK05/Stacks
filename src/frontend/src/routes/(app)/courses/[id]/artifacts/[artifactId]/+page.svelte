@@ -360,6 +360,8 @@
             {kind}
             title={open.title}
             content={open.content}
+            {courseId}
+            artifactId={open.artifactId}
             practice={{ courseId, artifactId: open.artifactId, version: open.artifact?.version ?? 1, ready: !open.dirty && !open.saving && !open.conflict }}
             onchange={() => open.touch()}
             oncite={showCitation}

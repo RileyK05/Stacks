@@ -35,6 +35,8 @@
     mapContext?: MapContext;
     mapSources?: (MapSource | null)[];
     ongenerated?: () => void | Promise<void>;
+    courseId?: string;
+    artifactId?: string;
   }
 
   let {
@@ -49,6 +51,8 @@
     mapContext,
     mapSources,
     ongenerated,
+    courseId,
+    artifactId,
     currentSlide = $bindable(0)
   }: Props = $props();
 
@@ -91,7 +95,14 @@
 {:else if kind === 'quiz'}
   <QuizArtifact quiz={content as unknown as QuizContent} {editable} {onchange} {oncite} {practice} />
 {:else if kind === 'flashcards'}
-  <FlashcardsArtifact deck={content as unknown as FlashcardsContent} {editable} {onchange} {oncite} />
+  <FlashcardsArtifact
+    deck={content as unknown as FlashcardsContent}
+    {editable}
+    {onchange}
+    {oncite}
+    {courseId}
+    {artifactId}
+  />
 {:else if kind === 'mind_map'}
   <MindMapView map={content as unknown as MindMapContent} sources={mapSources} context={mapContext} {ongenerated} />
 {:else if kind === 'code'}

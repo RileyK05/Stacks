@@ -14,10 +14,12 @@ from src.backend.common.db import Connection, utc_now
 from src.backend.common.learning_config import load_learning_policy
 from src.backend.common.queries import get
 from src.backend.common.schemas.learning import (
+    CalibrationCell,
     Capability,
     CoreMemory,
     LearningExperiment,
     MethodMemory,
+    MisconceptionSummary,
     TargetMemory,
     TeachingMethod,
 )
@@ -137,6 +139,72 @@ def _targets(conn: Connection, course_id: UUID) -> list[TargetMemory]:
             item.capability,
         ),
     )
+
+
+def calibration(conn: Connection, course_id: UUID) -> list[CalibrationCell]:
+    """Confidence against outcome for fresh, independent answers.
+
+    A confident miss is the strongest review signal: the student believes a
+    wrong model. Guesses that land are fragile recall, not mastery. Helped
+    and repeated questions are excluded because neither measured what the
+    student could do alone."""
+    grouped: dict[tuple[str, str], CalibrationCell] = {}
+    for row in rows(conn, "observations", course_id=course_id):
+        if row["correct"] is None or not row["fresh"] or row["helped"]:
+            continue
+        key = (row["topic"].casefold(), row["capability"])
+        cell = grouped.get(key)
+        if cell is None:
+            cell = grouped[key] = CalibrationCell(
+                topic=row["topic"],
+                capability=cast(Capability, row["capability"]),
+            )
+        confidence = row["confidence"]
+        if confidence == "confident":
+            if row["correct"]:
+                cell.confident_correct += 1
+            else:
+                cell.confident_wrong += 1
+        elif confidence == "unsure":
+            if row["correct"]:
+                cell.unsure_correct += 1
+            else:
+                cell.unsure_wrong += 1
+        elif confidence == "guess":
+            if row["correct"]:
+                cell.guess_correct += 1
+            else:
+                cell.guess_wrong += 1
+        else:
+            cell.unrated += 1
+    return sorted(
+        grouped.values(),
+        key=lambda cell: (
+            -cell.confident_wrong,
+            -cell.unsure_wrong,
+            -cell.guess_wrong,
+            cell.topic.casefold(),
+            cell.capability,
+        ),
+    )
+
+
+def misconceptions(conn: Connection, course_id: UUID) -> list[MisconceptionSummary]:
+    labels = load_learning_policy().misconceptions.labels
+    return [
+        MisconceptionSummary(
+            pattern=row["pattern"],
+            label=labels.get(row["pattern"], row["pattern"].replace("_", " ")),
+            topic=row["topic"],
+            capability=cast(Capability, row["capability"]),
+            count=row["count"],
+            last_seen=row["last_seen"],
+            example=row["example"] or "",
+        )
+        for row in conn.execute(
+            get("misconceptions", "summary"), {"course_id": course_id}
+        ).fetchall()
+    ]
 
 
 def core(conn: Connection) -> CoreMemory:

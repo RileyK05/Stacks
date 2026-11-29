@@ -43,21 +43,6 @@ export class QuizSession extends PracticeSession {
     this.quiz = quiz;
   }
 
-  missedFollowUp(): string | null {
-    const missed = this.questions.flatMap((question, index) => {
-      if (this.run?.results[index] !== false) return [];
-      const picked = this.responses[index];
-      if (question.format === 'short_answer') {
-        if (typeof picked !== 'string') return [];
-        return [`"${question.prompt}" — I wrote "${picked}". The expected answer is "${question.expected ?? ''}". Help me see which required points I missed.`];
-      }
-      const key = this.correctAnswer(index);
-      const options = question.options ?? [];
-      if (typeof picked !== 'number' || key === null) return [];
-      return [`"${question.prompt}" — I picked "${options[picked]}"; the current key says "${options[key]}". Check the key against the source and help me reason through it.`];
-    });
-    return missed.length ? missed.join(' ') : null;
-  }
 }
 
 /** Live state for one editable document: the original stays intact so

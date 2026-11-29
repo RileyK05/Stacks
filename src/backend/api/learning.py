@@ -31,7 +31,9 @@ from src.backend.common.schemas.learning import (
 from src.backend.student_model import (
     inspection,
     learning,
+    misconceptions,
     practice_support,
+    probes,
     short_answer_judge,
 )
 
@@ -220,6 +222,17 @@ def submit_practice(
         already = inspection.rows(
             conn, "run", course_id=course_id, run_id=payload.run_id
         )
+    if (
+        probes.is_probe_suite(test)
+        and not already
+        and (
+            len(payload.confidence) != len(test.questions)
+            or any(rating is None for rating in payload.confidence)
+        )
+    ):
+        raise HTTPException(
+            422, "a cold probe needs a confidence rating for every question"
+        )
     if not already and any(q.format == "short_answer" for q in test.questions):
         judged = short_answer_judge.judge(course_id, test, payload.answers)
     with connection() as conn:
@@ -229,8 +242,12 @@ def submit_practice(
             raise HTTPException(404, str(err)) from err
         except ValueError as err:
             raise HTTPException(422, str(err)) from err
+        if probes.is_probe_suite(test):
+            probes.complete(conn, course_id, suite_id, result.run_id)
         conn.commit()
-        return result
+    # Diagnostic only, after the attempt is safely saved: a provider outage
+    # never turns a submitted answer into a failure.
+    return misconceptions.classify_and_store(course_id, result, test)
 
 
 @router.get("/courses/{course_id}/practice/runs/{run_id}", response_model=SuiteState)
@@ -256,6 +273,14 @@ def get_question_help(
     course_id: UUID, suite_id: UUID, index: int, payload: PracticeHelpRequest
 ) -> PracticeHelp:
     require_course(course_id)
+    with connection() as conn:
+        try:
+            test = learning.suite(conn, course_id, suite_id)
+        except LookupError:
+            # Let the support seam own the missing-suite response.
+            test = None
+    if test is not None and probes.is_probe_suite(test):
+        raise HTTPException(422, "a cold probe does not offer hints or explanations")
     try:
         return practice_support.help_with(course_id, suite_id, index, payload)
     except LookupError as err:

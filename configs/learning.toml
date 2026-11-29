@@ -23,6 +23,37 @@ max_open_experiments = 12
 context_chars = 2200
 method_exploration_interval = 4
 
+[probes]
+# A cold probe is a short diagnostic quiz: no hints, confidence on every
+# question. It is generated through the normal verified quiz pipeline.
+question_count = 5
+minimum_questions = 3
+stale_days = 14
+candidate_limit = 24
+
+[flashcards]
+# SM-2 scheduling. Retention only: a review never changes a capability score.
+max_interval_days = 365
+initial_ease = 2.5
+
+[misconceptions]
+# Ask the model to name the likely pattern for a wrong multiple-choice
+# answer. Short answers are labelled deterministically from missed points.
+# Model calls are capped per attempt so a slow laptop never stalls on this.
+model_assisted = true
+max_model_labels = 3
+
+[misconceptions.labels]
+term_confusion = "Conflated two terms or ideas."
+boundary_condition = "Missed a qualification, exception, or boundary."
+missing_step = "Skipped a required step in a procedure."
+causal_reversal = "Reversed a cause and effect."
+evidence_misread = "Misread the cited passage."
+unsupported_inference = "Used an inference the material does not support."
+misread_question = "Answered a different question than the one asked."
+incomplete_answer = "Covered only part of the required answer."
+other = "The pattern could not be determined."
+
 [support]
 claim_seconds = 300
 feedback_items = 6
