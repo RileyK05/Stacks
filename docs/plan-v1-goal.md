@@ -104,6 +104,22 @@ them.
 - A **model id** is needed that isn't already in `configs/models/` (never
   invent one).
 
+## Real data is off-limits
+
+The user's real data lives in two places:
+- the installed app's `%LOCALAPPDATA%\io.github.rileyk05.stacks\`;
+- the dev checkout's `data/` (`data/course_assistant.db`, about 38 MB of real
+  courses).
+
+Migrations are append-only and can't be rolled back. So the run **never**
+starts the backend, the desktop app or a migration against either one. Every
+run of the app or a migration (manual smoke checks included) uses a fresh
+temporary data dir (`DATA_DIR` / `DATABASE_PATH` pointing under the
+scratchpad or a temp folder). The test suite already uses fresh databases.
+The hand-off report reminds the user to back up both locations before their
+manual testing, which runs the new migrations on real data for the first
+time.
+
 ## Local Postgres (phase 3 sets it up)
 
 `.env` already holds superuser settings (`PG*`) for the local PostgreSQL 18
@@ -138,8 +154,10 @@ Tasks:
    Look SHAs up with `gh api`; nothing runs.
 4. **npm workspaces:** root `package.json` with workspaces `apps/*`,
    `packages/*`. `git mv src/frontend apps/desktop`. Fix every path:
-   `tauri.conf.json`, `scripts/build_desktop.py`, `scripts/` helpers, the
-   three workflows, `AGENTS.md`, both READMEs, `.gitignore`. Leave
+   `tauri.conf.json`, `scripts/build_desktop.py`, `scripts/` helpers,
+   `run.bat` and `run.sh`, the three workflows, `AGENTS.md`, both READMEs,
+   `.gitignore`. Finish with `git grep -n "src/frontend"`: only historical
+   notes in `notes.md` may still match. Leave
    `src/office-addin` where it is.
 5. Tag `archive/hosted-main` locally on `hosted-main`. Don't push it, and
    don't delete any branch or remote.
@@ -352,6 +370,8 @@ After phase 7, don't open a PR. Report to the user:
 - a **manual test checklist** that walks each V1 definition item, including
   offline sync and budget states;
 - every place a placeholder or stand-in is in use;
+- to back up `%LOCALAPPDATA%\io.github.rileyk05.stacks\` and `data/`
+  before the first manual run, which applies migration 036 to real data;
 - known gaps, and anything a stop rule deferred;
 - what phase 6 (deploy) will need from the user.
 
