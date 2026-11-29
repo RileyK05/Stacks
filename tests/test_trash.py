@@ -188,6 +188,9 @@ def test_purge_removes_every_derived_row_and_the_files() -> None:
         "course_memories": 1,
         "usage_ledger": 1,
         "schema_migrations": migrations,
+        # The device's identity (local owner + device id, migration 036):
+        # settings, not course content.
+        "app_settings": 2,
     }
     assert {t: n for t, n in survivors.items() if n} == expected
     assert ledger["course_id"] is None and ledger["course_label"] == "Everything"

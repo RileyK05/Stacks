@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 
 from src.backend.common import artifacts_repo, provider
 from src.backend.common.citations import cited_numbers
-from src.backend.common.db import Connection, connection, utc_now
+from src.backend.common.db import Connection, connection, utc_now, without_owner
 from src.backend.common.learning_config import load_learning_policy
 from src.backend.common.prompt_registry import (
     grounded_prompt,
@@ -41,7 +41,7 @@ def feedback(
     conn: Connection, course_id: UUID, suite_id: UUID
 ) -> list[ContentFeedback]:
     return [
-        ContentFeedback.model_validate(row)
+        ContentFeedback.model_validate(without_owner(row))
         for row in conn.execute(
             get("practice_support", "feedback"),
             {"course_id": course_id, "suite_id": suite_id},

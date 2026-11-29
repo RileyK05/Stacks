@@ -15,7 +15,7 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from src.backend.common import assessments
-from src.backend.common.db import Connection, connection, json_ids
+from src.backend.common.db import Connection, connection, json_ids, without_owner
 from src.backend.common.queries import get
 from src.backend.common.schemas.assessments import ArchivedAssessment
 from src.backend.common.schemas.work import ArchivedWork
@@ -184,7 +184,7 @@ def export_notebook(course_id: UUID) -> Notebook:
             get("archive_notebook", "artifacts"), {"course_id": course_id}
         ).fetchall():
             versions = [
-                Version.model_validate(version)
+                Version.model_validate(without_owner(version))
                 for version in conn.execute(
                     get("archive_notebook", "versions"),
                     {"artifact_id": row["artifact_id"]},

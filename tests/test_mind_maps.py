@@ -499,7 +499,9 @@ def test_migration_preserves_existing_versions_and_adoption_index(
         patch.setattr(
             migrate,
             "_pending_migrations",
-            lambda: [(v, p) for v, p in pending if v != "012"],
+            # 012 can only ever run before 036 (tenancy adds owner_id), so
+            # the out-of-order upgrade it simulates holds 036 back too.
+            lambda: [(v, p) for v, p in pending if v not in ("012", "036")],
         )
         path = tmp_path / "old.db"
         migrate.migrate(path)
@@ -526,7 +528,7 @@ def test_migration_preserves_existing_versions_and_adoption_index(
         conn.commit()
     finally:
         conn.close()
-    assert migrate.migrate(path) == ["012"]
+    assert migrate.migrate(path) == ["012", "036"]
     conn = connect(path)
     try:
         assert (

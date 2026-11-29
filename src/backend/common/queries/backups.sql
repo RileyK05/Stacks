@@ -28,8 +28,12 @@ UPDATE sources SET uri = :uri_prefix || lower(course_id) || '/' ||
     lower(source_id) || '.bin';
 
 -- name: reset_settings
+-- The identity keys always stay: every row's owner_id refers to the local
+-- owner (migration 036), so a restored database without it would lose
+-- track of whose rows it holds.
 DELETE FROM app_settings
-WHERE key NOT IN ('learning.preferred_method', 'backups.preferences');
+WHERE key NOT IN ('learning.preferred_method', 'backups.preferences',
+                  'identity.local_owner_id', 'identity.device_id');
 
 -- name: delete_messages
 DELETE FROM messages;
@@ -87,7 +91,15 @@ DELETE FROM practice_feedback;
 
 -- name: delete_nonacademic_settings
 DELETE FROM app_settings
-WHERE key NOT IN (:learning_preference, :backup_preferences);
+WHERE key NOT IN (:learning_preference, :backup_preferences,
+                  'identity.local_owner_id', 'identity.device_id');
+
+-- name: clear_sync_log
+-- change_log and tombstones are this device's unsent sync state, not user
+-- data: a backup copy or a restore never carries them (a reduced tier's own
+-- deletions would otherwise record the excluded rows' ids).
+DELETE FROM change_log;
+DELETE FROM tombstones;
 
 -- name: restore_indexed_sources
 SELECT source.source_id, source.course_id

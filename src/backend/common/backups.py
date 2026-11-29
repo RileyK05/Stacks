@@ -186,6 +186,9 @@ def _tier_snapshot(snapshot: Path, tier: str) -> None:
             ):
                 conn.execute(get(_FILE, f"delete_{operation}"))
             conn.execute(get(_FILE, "delete_learning_preference"))
+        for statement in get(_FILE, "clear_sync_log").split(";"):
+            if statement.strip():
+                conn.execute(statement)
         conn.commit()
         fk_errors = conn.execute("PRAGMA foreign_key_check").fetchall()
         if fk_errors:
@@ -727,6 +730,9 @@ def _restore_into(archive_path: Path, destination: Path) -> None:
                 # Restored preferences must not reactivate an old endpoint,
                 # certificate identity, export path, or machine-specific path.
                 conn.execute(get(_FILE, "reset_settings"))
+                for statement in get(_FILE, "clear_sync_log").split(";"):
+                    if statement.strip():
+                        conn.execute(statement)
                 conn.execute(get("ingestion", "fail_interrupted_stage_runs"))
                 conn.execute(get("ingestion", "fail_interrupted_runs"))
                 conn.execute(get(_FILE, "reset_restored_claims"))

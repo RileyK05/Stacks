@@ -19,7 +19,7 @@ def export_work(conn: Connection, course_id: UUID) -> list[ArchivedWork]:
         ]
         turns = [
             ArchivedWorkTurn.model_validate(
-                {k: v for k, v in r.items() if k != "session_id"}
+                {k: v for k, v in r.items() if k not in {"session_id", "owner_id"}}
             )
             for r in conn.execute(get("work", "turns"), params).fetchall()
         ]

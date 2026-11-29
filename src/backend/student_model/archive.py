@@ -6,7 +6,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
-from src.backend.common.db import Connection
+from src.backend.common.db import Connection, without_owner
 from src.backend.common.queries import get
 from src.backend.common.schemas.learning import (
     Capability,
@@ -77,19 +77,19 @@ def _response_fits(pick: int | str, question: PracticeQuestion) -> bool:
 
 def export_learning(conn: Connection, course_id: UUID) -> LearningArchive:
     suites = [
-        PracticeSuite.model_validate(r)
+        PracticeSuite.model_validate(without_owner(r))
         for r in inspection.rows(conn, "suites", course_id=course_id)
     ]
     return LearningArchive(
         suites=suites,
         help=[
-            ArchivedHelp.model_validate(r)
+            ArchivedHelp.model_validate(without_owner(r))
             for r in conn.execute(
                 get("practice_support", "exported_help"), {"course_id": course_id}
             )
         ],
         feedback=[
-            ContentFeedback.model_validate(r)
+            ContentFeedback.model_validate(without_owner(r))
             for r in conn.execute(
                 get("practice_support", "exported_feedback"), {"course_id": course_id}
             )
@@ -99,12 +99,12 @@ def export_learning(conn: Connection, course_id: UUID) -> LearningArchive:
             for r in inspection.rows(conn, "runs", course_id=course_id)
         ],
         observations=[
-            Observation.model_validate(r)
+            Observation.model_validate(without_owner(r))
             for r in inspection.rows(conn, "observations", course_id=course_id)
         ],
         experiments=inspection.experiments(conn, course_id),
         assessments=[
-            Assessment.model_validate(r)
+            Assessment.model_validate(without_owner(r))
             for s in suites
             for r in inspection.rows(conn, "assessments", suite_id=s.suite_id)
         ],

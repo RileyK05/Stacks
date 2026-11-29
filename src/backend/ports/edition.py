@@ -13,13 +13,14 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from fastapi import APIRouter
-from src.backend.ports.actor import Actor, EditionName
+from fastapi import APIRouter, Request
+from src.backend.ports.actor import Actor, EditionName, bind_for_request
 from src.backend.ports.blobs import BlobStore
 from src.backend.ports.costs import CostMeter
 from src.backend.ports.database import Database
 from src.backend.ports.jobs import JobRunner
 from src.backend.ports.secrets import SecretStore
+from starlette.concurrency import run_in_threadpool
 
 
 @dataclass(frozen=True)
@@ -34,8 +35,9 @@ class Edition:
     """Built on demand, so importing the ports never imports every router."""
     request_dependencies: Callable[[], list[Any]]
     """FastAPI dependencies on every API route (the edition's auth gate)."""
-    current_actor: Callable[..., Actor]
-    """A FastAPI dependency resolving who the request acts for."""
+    current_actor: Callable[[Request | None], Actor]
+    """Who a request acts for. Called by `bind_request_actor` with the
+    request; it may raise an HTTPException (401) when nobody is signed in."""
     startup: list[Callable[[], None]] = field(default_factory=list)
     """Blocking steps run in order before the services start (migrations)."""
     shutdown: list[Callable[[], None]] = field(default_factory=list)
@@ -58,6 +60,17 @@ def active() -> Edition:
 
         _active = desktop_edition()
     return _active
+
+
+async def bind_request_actor(request: Request) -> None:
+    """FastAPI dependency on every API route: resolve the active edition's
+    actor for this request and bind it for the rest of the request. It is
+    async on purpose: an async dependency runs in the request's own task, so
+    the binding reaches the endpoint, including a sync endpoint run in the
+    threadpool (which copies the task's context). A sync dependency would
+    bind in a throwaway threadpool context instead."""
+    actor = await run_in_threadpool(active().current_actor, request)
+    bind_for_request(actor)
 
 
 def database() -> Database:

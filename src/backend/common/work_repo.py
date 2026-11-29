@@ -1,6 +1,6 @@
 from uuid import UUID, uuid4
 
-from src.backend.common.db import Connection
+from src.backend.common.db import Connection, without_owner
 from src.backend.common.queries import get
 from src.backend.common.schemas.work import (
     DocumentUpdate,
@@ -34,7 +34,7 @@ def session(conn: Connection, course_id: UUID, session_id: UUID) -> WorkSession:
     ).fetchone()
     turns = conn.execute(get("work", "turns"), {"session_id": session_id}).fetchall()
     return WorkSession(
-        **row,
+        **without_owner(row),
         document=WorkDocument(
             **doc["payload"], revision=doc["revision"], captured_at=doc["captured_at"]
         )
@@ -42,7 +42,11 @@ def session(conn: Connection, course_id: UUID, session_id: UUID) -> WorkSession:
         else None,
         turns=[
             WorkTurn.model_validate(
-                {k: v for k, v in t.items() if k not in {"session_id", "selection"}}
+                {
+                    k: v
+                    for k, v in t.items()
+                    if k not in {"session_id", "selection", "owner_id"}
+                }
             )
             for t in turns
         ],
@@ -51,7 +55,7 @@ def session(conn: Connection, course_id: UUID, session_id: UUID) -> WorkSession:
 
 def list_sessions(conn: Connection, course_id: UUID) -> list[WorkSummary]:
     return [
-        WorkSummary.model_validate(r)
+        WorkSummary.model_validate(without_owner(r))
         for r in conn.execute(get("work", "list"), {"course_id": course_id}).fetchall()
     ]
 

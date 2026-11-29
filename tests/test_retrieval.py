@@ -110,7 +110,9 @@ def test_embedding_seam_keeps_the_best_window_per_chunk(course) -> None:
     competitor = add_chunk(course.course_id, "Different passage", embedding=[0.8, 0.0])
     with connection() as conn:
         conn.executemany(
-            "INSERT INTO passage_windows VALUES (?, ?, ?, ?, 'test-embed', 2, ?, ?)",
+            "INSERT INTO passage_windows (window_id, chunk_id, char_start, char_end,"
+            " model, dimension, embedding, text_hash)"
+            " VALUES (?, ?, ?, ?, 'test-embed', 2, ?, ?)",
             [
                 (
                     uuid4(),

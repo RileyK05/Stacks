@@ -83,8 +83,11 @@ def desktop_routers() -> list[APIRouter]:
 def _request_dependencies() -> list[Any]:
     from fastapi import Depends
     from src.backend.api.deps import require_app_token
+    from src.backend.ports.edition import bind_request_actor
 
-    return [Depends(require_app_token)]
+    # The token gate runs first: no actor is bound for a caller that isn't
+    # this app's own webview.
+    return [Depends(require_app_token), Depends(bind_request_actor)]
 
 
 def desktop_edition() -> Edition:

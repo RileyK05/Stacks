@@ -617,9 +617,26 @@ def test_upgrade_keeps_capability_history_and_only_valid_method_associations(
             (json.dumps(origin), suite_id),
         )
         conn.commit()
-    assert _submit(client, course.course_id, suite_id, [0, 1]).status_code == 200
+    # Seed the attempt through the learning module, not the API: the API's
+    # owner-checked course lookup (migration 036) can't run on a schema from
+    # before tenancy existed, and this test is about the pre-021 history.
+    from src.backend.common.schemas.learning import PracticeSubmission
+
     with connection() as conn:
-        assert len(inspection.rows(conn, "core_observations")) == 2
+        learning.submit(
+            conn,
+            course.course_id,
+            suite_id,
+            PracticeSubmission(run_id=uuid4(), answers=[0, 1]),
+            {},
+        )
+        conn.commit()
+    with connection() as conn:
+        # A raw count: the owner-filtered query needs migration 036's column.
+        count = conn.execute(
+            "SELECT COUNT(*) AS n FROM core_method_observations"
+        ).fetchone()["n"]
+        assert count == 2
     assert migrations.migrate(path) == [
         "021",
         "022",
@@ -636,6 +653,7 @@ def test_upgrade_keeps_capability_history_and_only_valid_method_associations(
         "033",
         "034",
         "035",
+        "036",
     ]
     with connection() as conn:
         observations = inspection.rows(conn, "observations", course_id=course.course_id)

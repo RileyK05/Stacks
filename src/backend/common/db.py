@@ -30,6 +30,15 @@ from typing import Any
 from uuid import UUID
 
 from src.backend.common.config import get_settings
+from src.backend.ports.actor import bound as bound_actor
+
+LOCAL_OWNER_KEY = "identity.local_owner_id"
+DEVICE_ID_KEY = "identity.device_id"
+
+# The local owner never changes for a database file (linking a web account
+# in phase 7 re-owns rows and clears this cache), so it is read once per
+# file rather than on every connection.
+_LOCAL_OWNERS: dict[str, str] = {}
 
 Connection = sqlite3.Connection
 
@@ -113,7 +122,62 @@ def connect(path: Path | None = None) -> Connection:
     conn.create_function(
         "now_utc", 0, lambda: format_timestamp(utc_now()), deterministic=False
     )
+    # current_owner() is the SQL face of the bound Actor (ports/actor.py):
+    # owner-checked lookups and cross-root queries filter on it, and the
+    # tenancy triggers (migration 036) stamp it on new rows. With nothing
+    # bound (desktop requests, background work) it is the local owner.
+    local_owner = _local_owner(conn, str(target))
+
+    def current_owner() -> str | None:
+        actor = bound_actor()
+        if actor is not None:
+            return str(actor.owner_id)
+        return local_owner or _LOCAL_OWNERS.get(str(target))
+
+    conn.create_function("current_owner", 0, current_owner, deterministic=False)
     return conn
+
+
+def _local_owner(conn: Connection, key: str) -> str | None:
+    cached = _LOCAL_OWNERS.get(key)
+    if cached is not None:
+        return cached
+    try:
+        row = conn.execute(
+            "SELECT value FROM app_settings WHERE key = ?", (LOCAL_OWNER_KEY,)
+        ).fetchone()
+    except sqlite3.OperationalError:
+        return None  # a database the migrations haven't created yet
+    if row is None:
+        return None
+    _LOCAL_OWNERS[key] = str(row["value"])
+    return _LOCAL_OWNERS[key]
+
+
+def cached_local_owner() -> str | None:
+    """The configured database's local owner, if it has been read already."""
+    return _LOCAL_OWNERS.get(str(database_path()))
+
+
+def remember_local_owner(owner_id: str) -> None:
+    _LOCAL_OWNERS[str(database_path())] = owner_id
+
+
+def without_owner(row: dict[str, Any]) -> dict[str, Any]:
+    """A row as a record model or a portable export sees it. `owner_id` is
+    tenancy plumbing (migration 036): queries filter on it, but records
+    never carry it, and an exported course must belong to whoever imports
+    it rather than to whoever exported it."""
+    return {key: value for key, value in row.items() if key != "owner_id"}
+
+
+def forget_local_owner(path: Path | None = None) -> None:
+    """Drop the cached local owner of `path` (all files when None): after a
+    restore, or when sign-in re-owns the database."""
+    if path is None:
+        _LOCAL_OWNERS.clear()
+    else:
+        _LOCAL_OWNERS.pop(str(path), None)
 
 
 @contextmanager
