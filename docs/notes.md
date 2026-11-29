@@ -5001,3 +5001,23 @@ Indexing:
   from 10/10 to 9/10 (the Bayes definition moved to a later Bayesian-methods
   section) and mean top-3 text grew from 653 to 905/889 characters. 512
   stays.
+
+## 2026-11-29 — Two editions over one core
+
+Scope change: Stacks becomes a hosted web app and a desktop app over one shared
+core, as one product. GitHub Education hosting credits and Claude/Mistral
+API credits make platform-paid model calls possible. Decided: one account
+with synced data (Postgres hub, full local SQLite on desktop); desktop users
+pick own keys or platform credits per task class (a "Stacks account" preset
+backed by a metered proxy that chooses models server-side); everything stays
+in the public MIT monorepo; separate desktop and web frontends over shared
+packages; tiers meter only what costs the project money (cloud storage,
+platform calls, server ingestion, egress), never local storage or own-key
+work. The working plan, security rules and phases are in
+`docs/plan-dual-edition.md`; open sub-decisions are DE-01 to DE-06 in
+`DECISIONS.md`.
+
+Facts that shaped it: `hosted-main` is Stacks' ancestor, so auth/tiers are
+re-added, not merged; the schema is single-tenant; primary keys are UUIDs;
+only `courses` soft-deletes. A heuristic secret scan of all 93 commits on all
+branches found only fixtures and placeholders (no gitleaks run yet).

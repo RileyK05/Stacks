@@ -75,3 +75,69 @@ three probes the material cannot answer. On the same cases, `score` beat
 (0.91 vs 0.68), with recall unchanged at 1.00 and empty-probe accuracy 1.00.
 The numbers are recorded in `configs/retrieval.toml`; re-run
 `scripts/calibrate_rerank.py` if the course material or reranker changes.
+
+# Dual edition (recorded 2026-11-29)
+
+Open sub-decisions from `docs/plan-dual-edition.md`. Settled there: synced
+accounts across desktop and web; own keys or platform credits on desktop; a
+public MIT monorepo; separate frontends over shared packages; tiers that
+meter only what costs the project money.
+
+## DE-01 — Tier numbers
+
+The old `configs/tiers.toml` (hosted-main) set free/paid weekly token budgets
+of 100k/2M, cloud storage caps of 100 MB/1 GB per course and 1 GB/10 GB
+total, and routed every task to `mimo-v2.6-*` models. Those numbers predate
+the platform credits.
+
+**Decision (2026-11-29):** free accounts start with a deliberately small
+token budget, and the numbers are tuned from observed usage, not set up
+front. The cost ledger (phase 4) is what makes that possible: per-task and
+per-tier spend is inspectable from the first real users. **Still open:** the
+starting values, paid budgets, cloud storage caps and the global
+circuit-breaker ceiling. Set the global ceiling and the provider-console
+limits conservatively before launch; loosening a limit is safe, tightening
+one after users rely on it is not.
+
+## DE-02 — One embedding model across editions
+
+If desktop and web embed with the same model, desktop's free local
+embeddings sync up as write-once data and the server only embeds sources
+uploaded on web. If they differ, the server must re-embed every synced
+course, which costs API tokens or dyno RAM. Running the desktop ONNX model on
+the server needs a worker with enough memory. An API embedder (Mistral) on
+web means desktop must call it too, losing the in-process, nothing-leaves-
+the-machine property of `embed_*`. **Open:** which model is shared, or
+whether to accept server re-embedding. Decide in phase 3, measured against
+dyno memory and per-token embedding cost.
+
+## DE-03 — Postgres query strategy
+
+Queries are raw SQL in `common/queries/*.sql` with SQLite-specific pieces
+(strftime defaults, FTS5, JSON functions, BLOB vectors). Options: per-dialect
+override files for the queries that differ, or a query builder for the
+whole layer. **Recommendation:** measure how many queries actually diverge
+before choosing. Overrides keep the no-ORM convention if the count is
+small.
+
+## DE-04 — Default for per-course cloud sync
+
+Each course is cloud-synced or local-only. Defaulting to on is convenient
+and matches "one account". Defaulting to off keeps the local-first promise:
+nothing leaves the machine unless the user asks. **Open:** the default for
+new courses, and whether existing courses are offered for sync at first
+sign-in.
+
+## DE-05 — Web rendering and hosting shape
+
+**Recommendation:** a static SvelteKit SPA served same-origin by the API
+dyno. That means simpler cookies and CSRF, no CORS, and one dyno. SSR adds a
+Node dyno and is worth it only for public pages that need to be indexed.
+**Open** until phase 5b.
+
+## DE-06 — Object storage provider
+
+Raw files and exports need S3-compatible storage. Egress matters because sync
+downloads files to other devices. **Open:** provider, chosen on storage price,
+egress price, available student credits and signed-URL support. Decide
+before phase 6.
