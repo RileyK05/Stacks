@@ -12,6 +12,9 @@ from src.backend.student_model import inspection, learning, research
 from tests.conftest import configure_test_provider
 from tests.factories import add_chunk, make_course
 
+# Runs on both dialects: SQLite and the web edition's Postgres (phase 3).
+pytestmark = pytest.mark.usefixtures("dialect")
+
 
 def _suite(course_id: UUID, chunk: UUID, *, suffix: str = "", method=None):
     with connection() as conn:
@@ -562,6 +565,8 @@ def test_assisted_new_answers_remain_tentative_for_course_and_core(client):
     assert method["evidence"][0]["helped"] is True
 
 
+# Upgrades a SQLite file from migration 20.
+@pytest.mark.sqlite_only
 @pytest.mark.parametrize("same_chat", [False, True])
 def test_upgrade_keeps_capability_history_and_only_valid_method_associations(
     tmp_path, monkeypatch, client, same_chat

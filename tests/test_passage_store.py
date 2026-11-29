@@ -14,6 +14,9 @@ from src.backend.rag.segment import segment, windows
 from src.backend.retrieval.funnel import keyword_seam
 from tests.factories import insert_source, make_course
 
+# Runs on both dialects: SQLite and the web edition's Postgres (phase 3).
+pytestmark = pytest.mark.usefixtures("dialect")
+
 
 def _extracted(text: str) -> ExtractedSource:
     return ExtractedSource(
@@ -359,7 +362,7 @@ def test_failed_publication_rolls_back_every_index_row() -> None:
         bad_windows = tuple(
             {**row, "embedding": b"bad"} for row in prepared.search_windows
         )
-        with pytest.raises(Exception, match="CHECK constraint"):
+        with pytest.raises(Exception, match="(?i)check constraint"):
             store.publish(conn, replace(prepared, search_windows=bad_windows))
         conn.rollback()
         hits = keyword_seam(conn, course.course_id, "derivatives", 10)

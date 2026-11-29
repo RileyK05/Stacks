@@ -3,8 +3,12 @@ from __future__ import annotations
 from datetime import date, timedelta
 from uuid import UUID, uuid4
 
+import pytest
 from fastapi.testclient import TestClient
 from src.backend.common.db import connection
+
+# Runs on both dialects: SQLite and the web edition's Postgres (phase 3).
+pytestmark = pytest.mark.usefixtures("dialect")
 
 
 def _course(client: TestClient, name: str = "Cell Biology") -> str:

@@ -82,6 +82,46 @@ jobs:
       - name: Pytest
         run: python -m pytest -q
 
+  # The web edition's database: the dual-dialect modules run their Postgres
+  # half against a throwaway Postgres 18 container, as a non-superuser that
+  # owns its database (a superuser would bypass row-level security and the
+  # isolation tests would prove nothing). The SQLite half runs above.
+  postgres:
+    name: Backend / Postgres (web edition)
+    runs-on: ubuntu-22.04
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: ci-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      PGHOST: localhost
+      PGUSER: postgres
+      PGPASSWORD: ci-only
+      STACKS_TEST_PG_DSN: postgresql://stacks_test:ci-only@localhost:5432/stacks_test # scan-secrets: allow
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            constraints.txt
+      - name: Install
+        run: python -m pip install -e ".[dev]" -c constraints.txt
+      - name: Test role and database
+        run: |
+          psql -c "CREATE ROLE stacks_test LOGIN NOSUPERUSER PASSWORD 'ci-only'"
+          psql -c "CREATE DATABASE stacks_test OWNER stacks_test"
+      - name: Postgres half of the dual-dialect suite
+        run: python -m pytest -q -k postgres
+
   encoder-parity:
     name: Encoder ONNX ↔ torch parity
     runs-on: ubuntu-22.04

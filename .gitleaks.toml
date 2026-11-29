@@ -14,6 +14,10 @@ paths = [
   '''(^|/)schema\.d\.ts$''',
   '''^constraints\.txt$''',
 ]
+# Matched against the whole line, so a fixture line marked
+# `scan-secrets: allow` (the CI-only Postgres DSN) is skipped, as it is by
+# scripts/scan_secrets.py.
+regexTarget = "line"
 regexes = [
   '''scan-secrets: allow''',
 ]

@@ -20,6 +20,9 @@ from src.backend.ingest.pipeline import IngestionPipelineError
 from src.backend.rag.store import EXTRACTION_VERSION
 from tests.conftest import configure_test_provider
 
+# Runs on both dialects: SQLite and the web edition's Postgres (phase 3).
+pytestmark = pytest.mark.usefixtures("dialect")
+
 TEXT_BODY = "\n\n".join(
     f"Paragraph {i}: the mitochondria is the powerhouse of the cell {i}." * 3
     for i in range(30)
@@ -74,6 +77,8 @@ def _one(sql: str, *params) -> dict:
         return conn.execute(sql, params).fetchone()
 
 
+# Checks the SQLite FTS5 table directly.
+@pytest.mark.sqlite_only
 def test_text_source_indexes_with_no_model_configured(
     course_id: UUID, monkeypatch: pytest.MonkeyPatch
 ) -> None:

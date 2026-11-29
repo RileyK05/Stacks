@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 
+import pytest
 from src.backend.evals.answer import (
     SEMANTIC_KINDS,
     AnswerCase,
@@ -14,6 +15,9 @@ from src.backend.evals.answer import (
     steer_check,
     workspace_check,
 )
+
+# Runs on both dialects: SQLite and the web edition's Postgres (phase 3).
+pytestmark = pytest.mark.usefixtures("dialect")
 
 
 def _case(kind: str, *, expectation: dict | None = None) -> AnswerCase:

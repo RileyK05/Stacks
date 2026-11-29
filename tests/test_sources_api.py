@@ -8,6 +8,9 @@ from src.backend.common import storage
 from src.backend.common.db import connection
 from src.backend.common.lifecycle_config import load_lifecycle_policy
 
+# Runs on both dialects: SQLite and the web edition's Postgres (phase 3).
+pytestmark = pytest.mark.usefixtures("dialect")
+
 
 def _course(client: TestClient, name: str = "Uploads") -> UUID:
     response = client.post("/courses", json={"name": name})

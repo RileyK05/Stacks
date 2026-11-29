@@ -13,6 +13,9 @@ from src.backend.common.db import connection
 from tests.conftest import configure_test_provider
 from tests.factories import add_chunk
 
+# Runs on both dialects: SQLite and the web edition's Postgres (phase 3).
+pytestmark = pytest.mark.usefixtures("dialect")
+
 GROUNDED_ANSWER = "linearity preserves structure [1]."
 
 

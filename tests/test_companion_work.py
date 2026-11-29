@@ -10,6 +10,9 @@ from src.backend.tutor.work import document_context
 from tests.conftest import configure_test_provider
 from tests.factories import add_chunk, make_course
 
+# Runs on both dialects: SQLite and the web edition's Postgres (phase 3).
+pytestmark = pytest.mark.usefixtures("dialect")
+
 
 def review_reply(feedback):
     return json.dumps(

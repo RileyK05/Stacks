@@ -12,6 +12,9 @@ from src.backend.student_model.archive import export_learning, import_learning
 from tests.factories import add_chunk, make_course
 from tests.test_learning import _submit, _suite, _target
 
+# Runs on both dialects: SQLite and the web edition's Postgres (phase 3).
+pytestmark = pytest.mark.usefixtures("dialect")
+
 
 @pytest.fixture
 def quiz():

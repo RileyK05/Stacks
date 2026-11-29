@@ -22,6 +22,9 @@ from src.backend.common import chat_stream, conversations_repo, provider, provid
 from src.backend.common.providers import ProviderChoice, TaskClass
 from tests.factories import add_chunk, chunk_source_locator
 
+# Runs on both dialects: SQLite and the web edition's Postgres (phase 3).
+pytestmark = pytest.mark.usefixtures("dialect")
+
 TODAY = date.today()
 
 

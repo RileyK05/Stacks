@@ -33,8 +33,10 @@ import pytest
 from fastapi.testclient import TestClient
 from src.backend import ports
 from src.backend.common.db import connection
-from src.backend.editions.desktop import desktop_edition
 from src.backend.ports.actor import Actor, bind
+
+# Runs on both dialects; on Postgres row-level security is the second layer.
+pytestmark = pytest.mark.usefixtures("dialect")
 
 SKIPPED_PREFIXES = (
     "/runtime",
@@ -69,8 +71,9 @@ def _actor(owner: UUID) -> Actor:
 def two_owners() -> Iterator[dict[str, Any]]:
     owners = {"A": uuid4(), "B": uuid4()}
     acting = {"as": owners["A"]}
+    # Keep the dialect's database (SQLite or Postgres); swap only who acts.
     ports.use_edition(
-        replace(desktop_edition(), current_actor=lambda request: _actor(acting["as"]))
+        replace(ports.active(), current_actor=lambda request: _actor(acting["as"]))
     )
     try:
         yield {"owners": owners, "acting": acting}
@@ -120,30 +123,37 @@ def _seed_owner_a(client: TestClient, owners: dict[str, UUID]) -> dict[str, UUID
     }
 
 
-def _owned_snapshot(owner: UUID) -> dict[str, str]:
+def _owned_tables() -> list[str]:
     with connection() as conn:
-        tables = [
-            row["name"]
-            for row in conn.execute(
+        if ports.database().dialect == "postgres":
+            rows = conn.execute(
+                "SELECT table_name AS name FROM information_schema.columns"
+                " WHERE table_schema = 'public' AND column_name = 'owner_id'"
+            ).fetchall()
+        else:
+            rows = conn.execute(
                 "SELECT m.name FROM sqlite_master AS m WHERE m.type = 'table'"
                 " AND EXISTS (SELECT 1 FROM pragma_table_info(m.name) AS c"
                 "             WHERE c.name = 'owner_id')"
+            ).fetchall()
+    return sorted(row["name"] for row in rows)
+
+
+def _owned_snapshot(owner: UUID) -> dict[str, str]:
+    """Every row `owner` has, table by table, read as that owner (on
+    Postgres, row-level security shows nothing else)."""
+    snapshot = {}
+    with bind(_actor(owner)), connection() as conn:
+        for table in _owned_tables():
+            rows = conn.execute(
+                f"SELECT * FROM {table} WHERE owner_id = ?", (str(owner),)
+            ).fetchall()
+            snapshot[table] = json.dumps(
+                sorted(
+                    json.dumps(dict(row), default=str, sort_keys=True) for row in rows
+                )
             )
-        ]
-        return {
-            table: json.dumps(
-                [
-                    dict(row)
-                    for row in conn.execute(
-                        f"SELECT * FROM {table} WHERE owner_id = ? ORDER BY rowid",
-                        (str(owner),),
-                    )
-                ],
-                default=str,
-                sort_keys=True,
-            )
-            for table in tables
-        }
+    return snapshot
 
 
 def _resolve(spec: dict[str, Any], schema: dict[str, Any]) -> dict[str, Any]:
@@ -307,26 +317,18 @@ def test_new_rows_take_the_bound_owner() -> None:
     with bind(_actor(owner)):
         course = make_course("Owned")
         add_chunk(course.course_id, "Passage")
-    with connection() as conn:
-        tables = [
-            row["name"]
-            for row in conn.execute(
-                "SELECT m.name FROM sqlite_master AS m WHERE m.type = 'table'"
-                " AND EXISTS (SELECT 1 FROM pragma_table_info(m.name) AS c"
-                "             WHERE c.name = 'owner_id')"
-            )
-        ]
-        for table in ("courses", "sources", "chunks", "locators"):
-            owners = {
-                str(row["owner_id"])
-                for row in conn.execute(f"SELECT owner_id FROM {table}")
-                if row["owner_id"] is not None
+        with connection() as conn:
+            for table in ("courses", "sources", "chunks", "locators"):
+                owners = {
+                    str(row["owner_id"])
+                    for row in conn.execute(f"SELECT owner_id FROM {table}")
+                    if row["owner_id"] is not None
+                }
+                assert str(owner) in owners, table
+            unowned = {
+                table: conn.execute(
+                    f"SELECT COUNT(*) AS n FROM {table} WHERE owner_id IS NULL"
+                ).fetchone()["n"]
+                for table in _owned_tables()
             }
-            assert str(owner) in owners, table
-        unowned = {
-            table: conn.execute(
-                f"SELECT COUNT(*) AS n FROM {table} WHERE owner_id IS NULL"
-            ).fetchone()["n"]
-            for table in tables
-        }
     assert {t: n for t, n in unowned.items() if n} == {}

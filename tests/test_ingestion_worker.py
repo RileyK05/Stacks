@@ -32,6 +32,9 @@ from src.backend.ingest.extract import (
 )
 from src.backend.ingest.pipeline import StageWarning
 
+# Runs on both dialects: SQLite and the web edition's Postgres (phase 3).
+pytestmark = pytest.mark.usefixtures("dialect")
+
 BODY = "\n\n".join(
     f"Paragraph {i}: the mitochondria is the powerhouse of the cell {i}." * 3
     for i in range(30)
