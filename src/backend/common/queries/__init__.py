@@ -26,8 +26,44 @@ def load(file_name: str) -> dict[str, str]:
     return blocks
 
 
+@cache
+def load_postgres(file_name: str) -> dict[str, str]:
+    """Postgres overrides for `queries/<file_name>.sql`, from
+    `queries/postgres/<file_name>.sql` (DE-03: only the blocks whose SQLite
+    text Postgres can't run; most queries are shared)."""
+    path = QUERIES_DIR / "postgres" / f"{file_name}.sql"
+    if not path.is_file():
+        return {}
+    shared = load(file_name)
+    blocks: dict[str, str] = {}
+    for match in _BLOCK_RE.finditer(path.read_text(encoding="utf-8")):
+        name = match.group(1)
+        if name in blocks:
+            raise ValueError(
+                f"duplicate query block '{name}' in postgres/{file_name}.sql"
+            )
+        if name not in shared:
+            raise KeyError(
+                f"postgres/{file_name}.sql overrides '{name}', which {file_name}.sql "
+                "doesn't define"
+            )
+        blocks[name] = match.group(2).strip()
+    return blocks
+
+
+def _dialect() -> str:
+    from src.backend import ports
+
+    return ports.database().dialect
+
+
 def get(file_name: str, block_name: str) -> str:
-    """Return the SQL for a named block. Raises if the block is missing."""
+    """Return the SQL for a named block. Raises if the block is missing. On
+    Postgres a block from `queries/postgres/` replaces the shared one."""
+    if _dialect() == "postgres":
+        override = load_postgres(file_name).get(block_name)
+        if override is not None:
+            return override
     blocks = load(file_name)
     if block_name in blocks:
         return blocks[block_name]

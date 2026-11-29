@@ -50,8 +50,15 @@ parity = [
 desktop = [
     "pyinstaller>=6",
 ]
+# The hosted web edition's database (src/backend/editions/web). Kept out of
+# the base install so desktop installers never ship a Postgres driver.
+web = [
+    "psycopg[binary]>=3.2",
+]
 dev = [
     "pytest>=8.0",
+    # The Postgres half of the dual-dialect test suite (phase 3).
+    "psycopg[binary]>=3.2",
     "ruff>=0.5",
     "mypy>=1.10",
     "types-openpyxl",
@@ -70,6 +77,9 @@ namespaces = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+markers = [
+    "sqlite_only: exercises SQLite itself (its file, migrations or pragmas); skipped on the Postgres half of a dual-dialect module",
+]
 
 [tool.ruff]
 line-length = 88

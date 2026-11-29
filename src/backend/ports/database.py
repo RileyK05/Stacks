@@ -36,3 +36,9 @@ class Database(Protocol):
         """True when a query names a table this database doesn't have yet
         (a database from before the migration that adds it)."""
         ...
+
+    def change_token(self, conn: Any) -> tuple[int, ...] | None:
+        """A value that changes whenever the data `conn` can see changes (its
+        own writes and other connections' commits), for per-connection memos.
+        None when the engine can't say cheaply: callers then don't memoize."""
+        ...

@@ -9,6 +9,7 @@ from collections import defaultdict
 from typing import Any, cast, get_args
 from uuid import UUID
 
+from src.backend import ports
 from src.backend.common import settings_repo
 from src.backend.common.db import Connection, utc_now
 from src.backend.common.learning_config import load_learning_policy
@@ -29,23 +30,17 @@ def rows(conn: Connection, name: str, **params: Any) -> list[dict[str, Any]]:
     return conn.execute(get("learning", name), params).fetchall()
 
 
-def _database_state(conn: Connection) -> tuple[int, int]:
-    """Changes to the database as this connection sees them: its own writes
-    (`total_changes`) and other connections' commits (`data_version`)."""
-    version = conn.execute("PRAGMA data_version").fetchone()
-    value = next(iter(version.values())) if isinstance(version, dict) else version[0]
-    return (conn.total_changes, int(value))
-
-
 def targets(conn: Connection, course_id: UUID) -> list[TargetMemory]:
     """Capability memory, recomputed only when the database has changed: one
     chat message asked for it up to four times (practice plan, adaptation,
     allocation, course memory), re-reading every observation each time. The
-    memo lives on the connection (db.AppConnection), so it dies with it."""
+    memo lives on the connection (db.AppConnection), so it dies with it.
+    Without a change token from the database port it isn't memoized."""
     memo = getattr(conn, "memo", None)
-    if memo is None:
+    token = None if memo is None else ports.database().change_token(conn)
+    if memo is None or token is None:
         return _targets(conn, course_id)
-    key = ("targets", course_id, *_database_state(conn))
+    key = ("targets", course_id, *token)
     cached = memo.get(key)
     if cached is None:
         for stale in [k for k in memo if k[:2] == ("targets", course_id)]:

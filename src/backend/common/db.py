@@ -182,8 +182,24 @@ def forget_local_owner(path: Path | None = None) -> None:
 
 @contextmanager
 def connection() -> Iterator[Connection]:
-    """Yield a configured connection and close it on exit. An uncommitted
-    transaction is rolled back on close."""
+    """Yield a connection to the active edition's database and close it on
+    exit. An uncommitted transaction is rolled back on close. On SQLite (the
+    desktop) it is this module's own configured connection; on Postgres it
+    is the web edition's `PgConnection`, which offers the same surface."""
+    from src.backend import ports
+
+    database = ports.database()
+    if database.dialect != "sqlite":
+        with database.connection() as conn:
+            yield conn
+        return
+    with sqlite_connection() as conn:
+        yield conn
+
+
+@contextmanager
+def sqlite_connection() -> Iterator[Connection]:
+    """The desktop's SQLite connection (what `connection()` yields there)."""
     conn = connect()
     try:
         yield conn

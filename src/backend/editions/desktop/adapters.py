@@ -30,7 +30,7 @@ class SQLiteDatabase:
     def connection(self) -> AbstractContextManager[Any]:
         from src.backend.common import db
 
-        return db.connection()
+        return db.sqlite_connection()
 
     def is_busy_error(self, error: BaseException) -> bool:
         if not isinstance(error, sqlite3.OperationalError):
@@ -45,6 +45,14 @@ class SQLiteDatabase:
         return isinstance(error, sqlite3.OperationalError) and (
             "no such table" in str(error).lower()
         )
+
+    def change_token(self, conn: Any) -> tuple[int, ...] | None:
+        """Its own writes (`total_changes`) and other connections' commits
+        (`data_version`)."""
+        version = conn.execute("PRAGMA data_version").fetchone()
+        row = version
+        value = next(iter(row.values())) if isinstance(row, dict) else row[0]
+        return (conn.total_changes, int(value))
 
 
 class KeychainSecretStore:
