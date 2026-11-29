@@ -456,22 +456,29 @@ def _seed_candidates(
     (review catch #6)."""
     if not labels:
         return ()
-    rows = conn.execute(
-        """
-        SELECT chunk.chunk_id, chunk.source_id, chunk.locator_id,
-               chunk.chunk_index, chunk.text
-        FROM chunks AS chunk
-        JOIN locators AS locator
-          ON locator.locator_id = chunk.locator_id
-        JOIN sources AS source
-          ON source.source_id = chunk.source_id
-        WHERE source.course_id = :course_id
-          AND source.status = 'indexed'
-          AND locator.label IN (SELECT value FROM json_each(:labels))
-        ORDER BY chunk.source_id, chunk.chunk_index, chunk.chunk_id
-        """,
-        {"course_id": course_id, "labels": json.dumps(list(labels))},
-    ).fetchall()
+    # The label filter runs in Python: labels are free text, and this keeps
+    # the query portable across SQLite and Postgres (whose json_each stand-in
+    # yields ids). A seeded eval course is small.
+    wanted = set(labels)
+    rows = [
+        row
+        for row in conn.execute(
+            """
+            SELECT chunk.chunk_id, chunk.source_id, chunk.locator_id,
+                   chunk.chunk_index, chunk.text, locator.label
+            FROM chunks AS chunk
+            JOIN locators AS locator
+              ON locator.locator_id = chunk.locator_id
+            JOIN sources AS source
+              ON source.source_id = chunk.source_id
+            WHERE source.course_id = :course_id
+              AND source.status = 'indexed'
+            ORDER BY chunk.source_id, chunk.chunk_index, chunk.chunk_id
+            """,
+            {"course_id": course_id},
+        ).fetchall()
+        if row["label"] in wanted
+    ]
     if not rows:
         return None
     return tuple(
