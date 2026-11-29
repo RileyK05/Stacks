@@ -9,6 +9,18 @@ an optional companion can be opened beside the student's current work. It runs o
 the student's own laptop, with a small open model by default and any cloud
 model the student chooses.
 
+Stacks is becoming **two editions over one core** (decided 2026-11-29; plan
+in `docs/plan-dual-edition.md`, V1 tasks in `docs/plan-v1-goal.md`):
+- the **desktop app** above, local-first and unchanged in what it
+  promises;
+- a **hosted web app** that the project runs, paying for model calls with
+  platform credits.
+
+Both are one account: a desktop install can sign in and sync the courses
+its user chooses. Tiers meter only what costs the project money (cloud
+storage, platform model calls, server-side ingestion). Local storage,
+local models and the user's own keys are never counted.
+
 This is **not** just "chat with PDFs." The useful output is an inspectable, evolving model of:
 
 1. what the course materials say;
@@ -63,7 +75,11 @@ that can be evaluated on real courses. The target is an ordinary laptop
   receives. A whole course can be exported as one `.course` file. Optional local
   library backups offer full, partial (no chats), and heavy (no learning memory)
   retention, independently of compression strength. Unfinished editor recovery
-  stays available even when automatic backups are off.
+  stays available even when automatic backups are off. On desktop,
+  nothing leaves the machine unless the user turns on cloud sync for a
+  course or picks platform credits for a task. On web, what the user
+  uploads is stored by the service, scoped to their account and never
+  visible to anyone else.
 - **Course-specific:** preserve a professor's notation, definitions, rubrics, and examples rather than replacing them with generic explanations.
 - **Small models, strong harness:** the harness frames each task (prompt,
   output schema, bounded citations) so a ~2B local model does narrow,
@@ -223,7 +239,14 @@ The MVP is useful if, for one real course:
   choice is a pencil mark: each search window stores its embedding and model
   identity. Switching models requires re-ingestion and replaces those vectors;
   vectors from different model spaces are not mixed during retrieval.
-- **Frontend:** separate codebase (`apps/desktop/`), talks to the backend only via its API.
+- **Frontend:** npm workspaces. The desktop app lives in `apps/desktop/`; the
+  web app (`apps/web/`) and the packages both share (`packages/*`) arrive
+  with the dual-edition plan. Each talks to the backend only via its API.
+- **Editions:** the core subsystems don't depend on which edition runs
+  them. Identity, secrets, database, file storage, jobs and cost metering
+  are ports, with desktop adapters (keychain, SQLite, data folder) and web
+  adapters (accounts, Postgres, object storage, metering)
+  (`docs/plan-dual-edition.md`).
 - **Config:** tunables versioned in `configs/` (`ingestion.toml`,
   `retrieval.toml`, `passages.toml`, `embeddings.toml`, `models.toml`, `runtime.toml`,
   `prompts.toml`, `tutor.toml`, `lifecycle.toml`). `.env` holds only
@@ -275,10 +298,12 @@ a reranker, a probe generator, and an error classifier.
 
 ## Privacy and academic integrity
 
-- Course data and study history stay on the user's machine unless the user
-  exports them.
-- Nothing is sent to a cloud model unless the user chooses one; the
-  one-time notice says what it receives.
+- Desktop: course data and study history stay on the user's machine
+  unless the user exports them or turns on cloud sync for a course.
+- Nothing is sent to a cloud model unless the user chooses one (their own
+  key or platform credits); the one-time notice says what it receives.
+- Web: each account's data is isolated from every other account's. The
+  service stores only what the user uploads or syncs.
 - Never ingest classmates' work without permission.
 - Do not automatically submit answers, solve graded assignments on demand, or conceal source use.
 - Separate practice mode from assignment-reference mode.

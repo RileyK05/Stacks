@@ -5021,3 +5021,34 @@ Facts that shaped it: `hosted-main` is Stacks' ancestor, so auth/tiers are
 re-added, not merged; the schema is single-tenant; primary keys are UUIDs;
 only `courses` soft-deletes. A heuristic secret scan of all 93 commits on all
 branches found only fixtures and placeholders (no gitleaks run yet).
+
+### 2026-11-29 — Review of the hosted walkthrough branch (phase 0)
+
+`hosted-walkthrough-fixes` (4 commits on the hosted repo, 2026-11-27),
+checked against Stacks:
+- *Per-task Anthropic/Ollama routing* (a6b8e8b): **already in Stacks**.
+  Connections per task class and the native Anthropic path came with PR #2,
+  and `provider.anthropic_client` already pins the connection's base URL so
+  an ambient `ANTHROPIC_BASE_URL` can't redirect course text.
+- *Upload/ingestion deadlock* (d4783af): **hosted-only now, applies again in
+  phase 3.** An upload took `FOR UPDATE` on a course row while the
+  ingestion transaction held `FOR KEY SHARE` (through FK inserts) across a
+  model call. Postgres rules for the web edition: quota/lifecycle locks use
+  `FOR NO KEY UPDATE`, and no transaction stays open across a model call
+  (the SQLite rule in AGENTS.md, now for both dialects). The memory-refresh
+  half doesn't apply: Stacks ingestion never refreshes course memory, by
+  design.
+- *Citations in retrieval order* (988fa87): **already in Stacks**.
+  `chunks_with_locators_by_ids` orders by the position in `:chunk_ids`,
+  cast to an integer. The phase 3 Postgres override must keep that order
+  (`WITH ORDINALITY`), with a test for more than ten citations.
+- *Walkthrough findings* (05b6460): real costs on a 10-PDF course with the
+  old 100k budgets. 9 sources used up the 100k ingestion pool (one 11-page
+  OCR ≈ 38k tokens). A tutor answer cost ≈ 8.7k tokens, mostly retrieved
+  context, so 100k a week ≈ 11 questions. Recorded under DE-01. Page
+  attribution falling back to page 1 is addressed by the unique OCR page
+  marker. Course visibility, members and join-by-code are hosted sharing
+  features outside V1. Multi-file upload is a phase 5b requirement. The
+  vendor data-retention check for platform keys stays open until deploy
+  (phase 6): on desktop the user picks the provider, but on web Stacks
+  does.

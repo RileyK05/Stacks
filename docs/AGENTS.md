@@ -15,6 +15,13 @@ on ONNX Runtime. See `docs/project.md` for the product plan and
 `docs/system.md` for the current local architecture. Read them before making
 structural decisions.
 
+**Two editions are being built over this core** (2026-11-29): the desktop
+app above, plus a hosted web app (accounts, Postgres, platform credits, cloud
+sync of the courses a user chooses). The architecture, security rules and
+phases are in `docs/plan-dual-edition.md`; the V1 task list, stop rules and
+progress are in `docs/plan-v1-goal.md`. Until a phase lands, the desktop
+behavior described here is what ships.
+
 > The durable docs (this file, `project.md`, `system.md`, `notes.md`, and
 > `DECISIONS.md`) all live in `docs/`. `notes.md` is an append-only
 > decision/lessons log (never delete its entries). `DECISIONS.md` records open
@@ -35,10 +42,12 @@ structural decisions.
 3. **Evaluation is the center, not an afterthought.** No feature ships without a
    way to measure whether it regressed. Prefer boring, verifiable baselines over
    clever-but-unverifiable ones.
-4. **The user owns their data.** Everything lives in their local database and
-   data folder. The default model runs on their machine; a cloud provider is
-   used only if they choose one (with a one-time disclosure). No auto-solving
-   graded work.
+4. **The user owns their data.** On desktop, everything lives in their local
+   database and data folder, and nothing leaves it unless they turn on cloud
+   sync for a course. The default model runs on their machine; a cloud
+   provider (their own key, or platform credits) is used only if they choose
+   one, with a one-time disclosure. On web, an account's data is visible to
+   that account alone. No auto-solving graded work.
 5. **ML earns its role.** Begin with retrieval, structure, and simple baselines.
    Add models/fine-tuning only for a documented, versioned baseline failure.
 6. **Destruction leaves a distilled record.** A deleted course sits in the
@@ -114,10 +123,12 @@ src/
       encoders.py    # ONNX Runtime embedder + cross-encoder (pinned, verified)
       prompt_registry.py  # prompt loading + untrusted-material fencing
       repos          # per-aggregate SQL callers (courses_repo, sources_repo, ...)
-  frontend/        # SvelteKit + TS SPA; full library + optional companion
-    src-tauri/     # Tauri shell: primary library, on-demand companion, backend
   office-addin/    # Office.js task pane for Word, Excel, PowerPoint (public/ is served);
                    # npm run check (Office.js types) + npm test; Office owns the file
+apps/            # npm workspaces (root package.json + one root package-lock.json)
+  desktop/         # SvelteKit + TS SPA; full library + optional companion
+    src-tauri/     # Tauri shell: primary library, on-demand companion, backend
+packages/        # shared frontend packages (from dual-edition phase 5a)
 tests/           # pytest; mirrors src/backend/ layout
 runs/            # experiment + eval logs — GITIGNORED
 docs/
@@ -159,7 +170,10 @@ frontend are separate codebases; frontend talks to backend only via its API.
   resurrect scaffolding for retired storage models. Free-string format fields
   remain extensible; feature-specific enums are validated where they are used.
 - **No secrets:** never log or commit keys, tokens, or course materials with
-  classmates' work.
+  classmates' work. The repo is public: run
+  `.venv/Scripts/python -m scripts.scan_secrets --staged` before every commit
+  (`SECURITY.md`; CI adds gitleaks). Mark a deliberate fixture line with
+  `scan-secrets: allow`.
 - **Commits:** concise messages matching repo style; only commit when asked.
 - **Design log:** record schema/design concerns and decisions in `docs/notes.md`
   (append-only; resolved items move to Closed with a date).

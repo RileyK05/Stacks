@@ -241,7 +241,12 @@ Tasks:
    without `FORCE`. The runner picks the set by dialect.
 3. Measure query divergence and report the count (DE-03). Write overrides in
    `common/queries/postgres/` for those that differ. `queries.get` resolves
-   dialect first.
+   dialect first. Keep each query's ordering contract. For example,
+   `chunks_with_locators_by_ids` returns rows in `:chunk_ids` order (use
+   `WITH ORDINALITY`), tested with more than ten ids.
+3a. Lessons from the hosted deadlock: quota and lifecycle row locks use `FOR
+   NO KEY UPDATE`, never `FOR UPDATE`, and no transaction stays open across a
+   model call or parse.
 4. FTS5 → `tsvector` + GIN for passage and discovery search. Vectors are
    stored as `bytea`, searched in Python exactly as on SQLite.
 5. pytest runs the core repo, API, retrieval, cross-tenant and RLS suites
@@ -316,7 +321,8 @@ Tasks:
 1. `apps/web`: SvelteKit with adapter-static. Its own routes, layout and
    navigation, designed for the browser (no Tauri, no native features).
 2. Routes: register, verify, sign in, reset password; library; course
-   (sources, upload, chat, artifacts, practice/study, progress); search;
+   (sources, multi-file upload, chat, artifacts, practice/study, progress);
+   search;
    account (profile, sessions), plan and usage (budget, cloud storage used),
    own-key settings.
 3. The API types are generated from the **web** edition's OpenAPI schema.
@@ -379,7 +385,7 @@ After phase 7, don't open a PR. Report to the user:
 
 | Phase | Status | Commits |
 |---|---|---|
-| 0 Foundation | not started | |
+| 0 Foundation | **done** 2026-11-29 (1577 tests, ruff, mypy, svelte-check, 65 frontend tests, build, cargo check, secret scan) | c06b166, 1af7841, + docs commit |
 | 1 Ports | not started | |
 | 2 Tenancy + sync metadata | not started | |
 | 3 Postgres adapter | not started | |

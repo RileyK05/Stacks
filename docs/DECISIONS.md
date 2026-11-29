@@ -99,6 +99,13 @@ circuit-breaker ceiling. Set the global ceiling and the provider-console
 limits conservatively before launch; loosening a limit is safe, tightening
 one after users rely on it is not.
 
+**Evidence (hosted walkthrough, 2026-11-27):** with the old 100k budgets,
+a 10-PDF course used up the ingestion pool after 9 sources (one 11-page OCR
+≈ 38k tokens), and a tutor answer cost ≈ 8.7k tokens, so 100k a week ≈ 11
+questions. "Small" has to still allow one real course to be indexed and a
+useful number of questions. Retrieved context is the lever: answers are
+mostly context tokens.
+
 ## DE-02 — One embedding model across editions
 
 If desktop and web embed with the same model, desktop's free local
