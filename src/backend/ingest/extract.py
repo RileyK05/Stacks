@@ -32,7 +32,7 @@ from uuid import UUID, uuid4
 if TYPE_CHECKING:
     from PIL.Image import Image
 
-from src.backend.common import storage
+from src.backend import ports
 from src.backend.common.lifecycle_config import load_lifecycle_policy
 
 logger = logging.getLogger(__name__)
@@ -333,7 +333,7 @@ def read_decoded(
     )
 
     def decode(encoding: str | None) -> str:
-        blocks = storage.iter_stored(
+        blocks = ports.blobs().iter(
             course_id, source_id, stored_encoding, max_decompressed_bytes=cap
         )
         first = next(blocks, b"")
@@ -675,7 +675,7 @@ def _transcribe_source(
             "audio and video need local Whisper transcription; set the "
             "binary and model paths in configs/transcription.toml"
         )
-    data = storage.read_stored(
+    data = ports.blobs().read(
         course_id,
         source_id,
         stored_encoding,
@@ -924,7 +924,7 @@ def _extract_office(
 ) -> ExtractedSource:
     from src.backend.ingest import office
 
-    with storage.open_stored(
+    with ports.blobs().open(
         course_id,
         source_id,
         stored_encoding,
@@ -965,7 +965,7 @@ def read_pdf_bytes(
     course_id: UUID, source_id: UUID, stored_encoding: str | None
 ) -> bytes:
     """A stored PDF's bytes through the decompression-capped seam."""
-    return storage.read_stored(
+    return ports.blobs().read(
         course_id,
         source_id,
         stored_encoding,
@@ -976,7 +976,7 @@ def read_pdf_bytes(
 def open_pdf(
     course_id: UUID, source_id: UUID, stored_encoding: str | None
 ) -> AbstractContextManager[BinaryIO]:
-    return storage.open_stored(
+    return ports.blobs().open(
         course_id,
         source_id,
         stored_encoding,

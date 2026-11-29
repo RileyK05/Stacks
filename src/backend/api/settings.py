@@ -14,7 +14,8 @@ from typing import Any, Literal
 import httpx
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field
-from src.backend.common import provider, providers, secrets, usage_repo
+from src.backend import ports
+from src.backend.common import provider, providers, usage_repo
 from src.backend.common.providers import (
     Connection,
     ProviderChoice,
@@ -174,7 +175,7 @@ def _overview() -> ProvidersView:
     presets = [
         PresetView(
             **preset.model_dump(exclude={"key_env"}),
-            has_key=bool(secrets.get_api_key(preset.name))
+            has_key=bool(ports.secrets().get(preset.name))
             if preset.requires_key or preset.accepts_key
             else False,
         )
@@ -298,13 +299,13 @@ def set_key(connection_id: str, payload: KeyUpdate) -> None:
             status.HTTP_422_UNPROCESSABLE_CONTENT, "enter a nonempty API key"
         )
     connection = _connection_for_key(connection_id)
-    secrets.set_api_key(connection.id, payload.key.strip())
+    ports.secrets().set(connection.id, payload.key.strip())
 
 
 @router.delete("/keys/{connection_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_key(connection_id: str) -> None:
     connection = _connection_for_key(connection_id)
-    secrets.delete_api_key(connection.id)
+    ports.secrets().delete(connection.id)
 
 
 def _list_models(

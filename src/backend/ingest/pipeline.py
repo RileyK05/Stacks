@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-import sqlite3
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from src.backend import ports
 from src.backend.common.provider import (
     ProviderRateLimitedError,
     ProviderUnavailableError,
@@ -125,7 +125,4 @@ def is_transient_error(error: Exception) -> bool:
         return error.transient
     if isinstance(error, BudgetExceededError):
         return False
-    if isinstance(error, sqlite3.OperationalError):
-        message = str(error).lower()
-        return "locked" in message or "busy" in message
-    return False
+    return ports.database().is_busy_error(error)

@@ -17,6 +17,7 @@ from fastapi import (
     status,
 )
 from pydantic import BaseModel, Field
+from src.backend import ports
 from src.backend.api.deps import require_course
 from src.backend.common import sources_repo, storage
 from src.backend.common.db import connection
@@ -25,7 +26,6 @@ from src.backend.common.queries import get
 from src.backend.common.schemas.base import SourceStatus, SourceType
 from src.backend.common.source_weeks import MAX_WEEK
 from src.backend.common.transcription_config import transcription_available
-from src.backend.ingest import worker as worker_module
 from src.backend.ingest.extract import (
     INGESTABLE_MIME_TYPES,
     PDFIUM_LOCK,
@@ -235,7 +235,7 @@ def upload_source(
         file.file.close()
     # Wake the ingestion worker so upload-to-ingestion latency is seconds,
     # not the poll interval.
-    worker_module.wakeup()
+    ports.active().jobs.wake()
     return SourceUploadView.model_validate(result, from_attributes=True)
 
 
@@ -303,7 +303,7 @@ def source_content(course_id: UUID, source_id: UUID) -> Response:
             },
         )
     with _source_read():
-        data = storage.read_stored(
+        data = ports.blobs().read(
             course_id,
             source_id,
             row["stored_encoding"],
@@ -686,7 +686,7 @@ def requeue_source(course_id: UUID, source_id: UUID) -> dict[str, str]:
         conn.commit()
     if not requeued:
         raise HTTPException(status.HTTP_409_CONFLICT, "source is not in a failed state")
-    worker_module.wakeup()
+    ports.active().jobs.wake()
     return {"source_id": str(source_id), "status": "uploaded"}
 
 
@@ -697,7 +697,7 @@ def reindex_source(course_id: UUID, source_id: UUID) -> dict[str, str]:
         raise HTTPException(
             status.HTTP_409_CONFLICT, "source is not indexed or does not exist"
         )
-    worker_module.wakeup()
+    ports.active().jobs.wake()
     return {"source_id": str(source_id), "status": "uploaded"}
 
 

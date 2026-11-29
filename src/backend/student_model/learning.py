@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-import sqlite3
 from datetime import datetime, timedelta
 from typing import Any, cast
 from uuid import UUID, uuid4
 
+from src.backend import ports
 from src.backend.common import course_memory
 from src.backend.common.db import Connection, json_ids, utc_now
 from src.backend.common.learning_config import load_learning_policy
@@ -181,7 +181,9 @@ def run_view(conn: Connection, record: dict[str, Any]) -> PracticeRun:
         mislabeled = conn.execute(
             get("misconceptions", "for_run"), {"run_ref": record["run_id"]}
         ).fetchall()
-    except sqlite3.OperationalError:
+    except Exception as error:
+        if not ports.database().is_missing_table_error(error):
+            raise
         # A database from before migration 034: no labels yet.
         mislabeled = []
     return PracticeRun(

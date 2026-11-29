@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, BinaryIO
 from uuid import UUID, uuid4
 
+from src.backend import ports
 from src.backend.common import source_weeks, storage, syllabus_sync
 from src.backend.common.db import Connection, connection
 from src.backend.common.lifecycle_config import load_lifecycle_policy
@@ -98,9 +99,7 @@ def upload_source(
             stored_temp, stored_encoding, stored_size = (
                 storage.compress_temp_for_storage(temp_path, mime_type)
             )
-            final_path = storage.write_stored_from_temp(
-                course_id, source_id, stored_temp
-            )
+            final_uri = ports.blobs().write_from_temp(course_id, source_id, stored_temp)
             final_written = True
             try:
                 row = conn.execute(
@@ -111,7 +110,7 @@ def upload_source(
                         "filename": storage.sanitize_display_name(filename),
                         "mime_type": mime_type,
                         "source_type": source_type.value,
-                        "uri": str(final_path),
+                        "uri": final_uri,
                         "file_hash": file_hash,
                         "size_bytes": stored_size,
                         "stored_encoding": stored_encoding,
@@ -139,7 +138,7 @@ def upload_source(
         storage.discard_temp(stored_temp)
         if final_written:
             with suppress(OSError):
-                storage.remove_stored(course_id, source_id)
+                ports.blobs().remove(course_id, source_id)
         raise
 
 
@@ -289,7 +288,7 @@ def delete_source(course_id: UUID, source_id: UUID) -> bool:
         return False
     syllabus_sync.refresh_safely(course_id)
     with suppress(OSError):
-        storage.remove_stored(course_id, source_id)
+        ports.blobs().remove(course_id, source_id)
     return True
 
 

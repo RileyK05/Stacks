@@ -45,6 +45,7 @@ from uuid import UUID
 
 import httpx
 import numpy as np
+from src.backend import ports
 from src.backend.common import (
     chat_stream,
     generation,
@@ -53,7 +54,6 @@ from src.backend.common import (
     power,
     prompt_cache,
     providers,
-    usage_repo,
 )
 from src.backend.common.embeddings_config import EmbeddingPolicy, load_embedding_policy
 from src.backend.common.generation_config import load_generation_policy
@@ -301,8 +301,9 @@ def _generate(
     interactive = providers.task_class(task) is not providers.TaskClass.BACKGROUND
     fell_back = key in operation.local_fallbacks
     try:
-        if not endpoint.is_local:
-            usage_repo.check_cloud_budget()
+        ports.costs().check(
+            task=task, provider=endpoint.name, is_local=endpoint.is_local
+        )
         if endpoint.name == "local":
             with _LOCAL_RUNNER.turn(interactive):
                 _ensure_local_runtime(endpoint.model)
@@ -430,7 +431,7 @@ def _recorded_call(
     def record(input_tokens: int, output_tokens: int, reported: bool = True) -> None:
         nonlocal recorded, usage_reported
         cache_read, cache_write = _CACHE_USAGE.get()
-        usage_repo.record(
+        ports.costs().record(
             task=task,
             provider=endpoint.name,
             model=endpoint.model,
@@ -697,8 +698,9 @@ def _call_provider(
             timeout = defaults.request_timeout_seconds
             if remaining is not None:
                 timeout = min(timeout, remaining)
-            if not endpoint.is_local:
-                usage_repo.check_cloud_budget()
+            ports.costs().check(
+                task=task, provider=endpoint.name, is_local=endpoint.is_local
+            )
             if stream is not None:
                 response = stream.request(
                     _request_for_chat(url, body, headers, timeout, stream)
@@ -996,7 +998,7 @@ def _call_anthropic(
     remaining = generation.before_http(request)
     if remaining is not None:
         timeout = min(timeout, remaining)
-    usage_repo.check_cloud_budget()
+    ports.costs().check(task=task, provider=endpoint.name, is_local=endpoint.is_local)
     client = anthropic_client(endpoint.base_url, endpoint.api_key, timeout=timeout)
     try:
         with client.beta.messages.stream(**request) as stream:

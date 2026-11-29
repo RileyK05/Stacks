@@ -14,6 +14,7 @@ from uuid import UUID
 
 import httpx
 from pydantic import BaseModel, Field, ValidationError
+from src.backend import ports
 from src.backend.api.sources import SourceUploadView
 from src.backend.canvas.html_text import MarkdownParser
 from src.backend.common import generation, provider, sources_repo, work_repo
@@ -31,7 +32,6 @@ from src.backend.common.schemas.work import (
     WorkCreate,
     WorkSession,
 )
-from src.backend.ingest import worker as worker_module
 from src.backend.ingest.extract import INGESTABLE_MIME_TYPES, resolve_mime_type
 from src.backend.retrieval.funnel import STOPWORDS
 from src.backend.tutor.compose import parse_json_object
@@ -814,7 +814,7 @@ class BrowserService:
             source_type=request.source_type,
             stream=BytesIO(payload_bytes),
         )
-        worker_module.wakeup()
+        ports.active().jobs.wake()
         return SourceUploadView.model_validate(stored, from_attributes=True)
 
     def connect_work(

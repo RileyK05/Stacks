@@ -35,6 +35,7 @@ from typing import Annotated, BinaryIO, Literal, cast
 from uuid import UUID
 
 from pydantic import BaseModel, Field, ValidationError
+from src.backend import ports
 from src.backend.common import (
     archive_notebook,
     courses_repo,
@@ -157,7 +158,7 @@ def export_course(course_id: UUID, directory: Path) -> ExportResult:
                 member.compress_type = compression
                 digest = hashlib.sha256()
                 with archive.open(member, "w", force_zip64=True) as output:
-                    for block in storage.iter_stored(
+                    for block in ports.blobs().iter(
                         course_id,
                         row["source_id"],
                         row["stored_encoding"],
@@ -317,7 +318,7 @@ def _discard(course_id: UUID) -> None:
         conn.execute(get("courses", "discard_import_course"), {"course_id": course_id})
         conn.execute(get("course_memory", "delete_memory"), {"course_id": course_id})
         conn.commit()
-    storage.remove_course_directory(course_id)
+    ports.blobs().remove_course(course_id)
 
 
 def import_course(archive_path: Path) -> ImportResult:

@@ -50,6 +50,7 @@ from typing import Any, Literal
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, Field, model_validator
+from src.backend import ports
 from src.backend.common import secrets, settings_repo
 from src.backend.common.config import PROJECT_ROOT, get_settings
 from src.backend.common.db import Connection as DbConnection
@@ -253,20 +254,20 @@ def add_connection(
             default_model=(default_model or "").strip() or None,
         )
         previous_key = (
-            secrets.get_api_key(connection.id) if api_key is not None else None
+            ports.secrets().get(connection.id) if api_key is not None else None
         )
         try:
             if api_key is not None:
-                secrets.set_api_key(connection.id, api_key)
+                ports.secrets().set(connection.id, api_key)
             _store_connections([*saved, connection], conn)
             conn.commit()
         except Exception:
             if api_key is not None:
                 try:
                     if previous_key is None:
-                        secrets.delete_api_key(connection.id)
+                        ports.secrets().delete(connection.id)
                     else:
-                        secrets.set_api_key(connection.id, previous_key)
+                        ports.secrets().set(connection.id, previous_key)
                 except secrets.CredentialStoreUnavailableError:
                     logger.exception(
                         "could not remove the key of an unsaved connection"
@@ -334,14 +335,14 @@ def remove_connection(connection_id: str) -> None:
                 conn.execute(
                     get("settings", "delete_setting"), {"key": _setting_key(cls)}
                 )
-        previous_key = secrets.get_api_key(connection_id)
+        previous_key = ports.secrets().get(connection_id)
         try:
-            secrets.delete_api_key(connection_id)
+            ports.secrets().delete(connection_id)
             conn.commit()
         except Exception:
             if previous_key is not None:
                 try:
-                    secrets.set_api_key(connection_id, previous_key)
+                    ports.secrets().set(connection_id, previous_key)
                 except secrets.CredentialStoreUnavailableError:
                     logger.exception(
                         "could not restore a connection key after rollback"
@@ -352,7 +353,7 @@ def remove_connection(connection_id: str) -> None:
 def api_key_for(connection: Connection) -> str | None:
     """The connection's key: the keychain entry, else the preset's
     development environment variables (`key_env`)."""
-    stored = secrets.get_api_key(connection.id)
+    stored = ports.secrets().get(connection.id)
     if stored:
         return stored
     preset = load_models_config().presets.get(connection.preset)

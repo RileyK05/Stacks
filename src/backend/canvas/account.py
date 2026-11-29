@@ -15,13 +15,14 @@ from dataclasses import dataclass
 from typing import Literal
 
 import httpx
+from src.backend import ports
 from src.backend.canvas.client import (
     CanvasClient,
     CanvasError,
     CanvasForbiddenError,
     normalize_host,
 )
-from src.backend.common import secrets, settings_repo
+from src.backend.common import settings_repo
 
 SECRET_NAME = "canvas-lms"
 SESSION_SECRET_NAME = "canvas-lms-session"
@@ -60,7 +61,7 @@ def current() -> CanvasAccount | None:
     credential store (removed by hand) counts as not connected."""
     host = settings_repo.get_setting(_HOST)
     method = _method()
-    if not host or secrets.get_api_key(_secret(method)) is None:
+    if not host or ports.secrets().get(_secret(method)) is None:
         return None
     return CanvasAccount(str(host), str(settings_repo.get_setting(_USER) or ""), method)
 
@@ -69,7 +70,7 @@ def client() -> CanvasClient:
     """A client for the connected account."""
     host = settings_repo.get_setting(_HOST)
     method = _method()
-    credential = secrets.get_api_key(_secret(method)) if host else None
+    credential = ports.secrets().get(_secret(method)) if host else None
     if not host or not credential:
         raise NotConnectedError()
     if method == "session":
@@ -93,9 +94,9 @@ def _verified(probe: CanvasClient) -> str:
 
 
 def _keep(origin: str, name: str, method: Method, credential: str) -> CanvasAccount:
-    secrets.set_api_key(_secret(method), credential)
+    ports.secrets().set(_secret(method), credential)
     # One way in at a time: the other credential is forgotten.
-    secrets.delete_api_key(_secret("token" if method == "session" else "session"))
+    ports.secrets().delete(_secret("token" if method == "session" else "session"))
     settings_repo.put_setting(_HOST, origin)
     settings_repo.put_setting(_USER, name)
     settings_repo.put_setting(_METHOD, method)
@@ -124,8 +125,8 @@ def connect_session(host: str, cookie: str) -> CanvasAccount:
 def disconnect() -> None:
     """Forget the credential. Linked courses keep their links and synced
     material; connecting again resumes their syncs."""
-    secrets.delete_api_key(SECRET_NAME)
-    secrets.delete_api_key(SESSION_SECRET_NAME)
+    ports.secrets().delete(SECRET_NAME)
+    ports.secrets().delete(SESSION_SECRET_NAME)
     settings_repo.delete_setting(_HOST)
     settings_repo.delete_setting(_USER)
     settings_repo.delete_setting(_METHOD)

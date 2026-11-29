@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
+from src.backend import ports
 from src.backend.common import course_memory, storage
 from src.backend.common.db import connection, json_ids, utc_now
 from src.backend.common.lifecycle_config import load_lifecycle_policy
@@ -143,7 +144,7 @@ def purge_course(course_id: UUID) -> bool:
     if row is None:
         return False
     try:
-        storage.remove_course_directory(course_id)
+        ports.blobs().remove_course(course_id)
     except OSError:
         logger.exception(
             "could not remove stored files for purged course %s; "

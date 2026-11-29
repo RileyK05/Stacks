@@ -17,11 +17,11 @@ from uuid import UUID
 
 from fastapi import APIRouter, File, HTTPException, UploadFile, status
 from pydantic import BaseModel, ConfigDict
+from src.backend import ports
 from src.backend.api.courses import CourseView
 from src.backend.common import course_archive, courses_repo, storage
 from src.backend.common.config import get_settings
 from src.backend.common.lifecycle_config import load_lifecycle_policy
-from src.backend.ingest import worker as worker_module
 
 router = APIRouter(tags=["data"])
 
@@ -120,7 +120,7 @@ def import_course(file: Annotated[UploadFile, File()]) -> ImportView:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(err)) from err
     finally:
         storage.discard_temp(temp_path)
-    worker_module.wakeup()
+    ports.active().jobs.wake()
     stats = courses_repo.source_stats([result.course.course_id])
     source_count, stored_bytes = stats.get(result.course.course_id, (0, 0))
     return ImportView(

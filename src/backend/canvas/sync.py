@@ -33,6 +33,7 @@ from datetime import date, datetime, tzinfo
 from typing import IO, Any, BinaryIO, cast
 from uuid import UUID
 
+from src.backend import ports
 from src.backend.canvas.client import (
     CanvasClient,
     CanvasForbiddenError,
@@ -649,9 +650,7 @@ def sync_course(
     # Canvas now covers some syllabus lines; re-read the syllabus with that.
     syllabus_sync.refresh_safely(course_id)
     if report.added or report.updated:
-        from src.backend.ingest import worker
-
-        worker.wakeup()
+        ports.active().jobs.wake()
     _record(course_id, asdict(report), synced=True)
     return report
 
