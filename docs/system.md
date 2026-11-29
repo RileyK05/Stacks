@@ -120,7 +120,7 @@ journey remains the B-10 native gate.
 
 ## 4. Ingestion
 
-The version-6 pipeline runs extraction, OCR when required, passage preparation,
+The version-7 pipeline runs extraction, OCR when required, passage preparation,
 and atomic index publication. Parsing and encoding run outside the write
 transaction. Publication checks the live source/course and previous revision,
 then replaces locators, parents, passages and window vectors together. A failed
@@ -128,7 +128,10 @@ replacement leaves the previous usable index and saved citations intact.
 Each prepared publication has a unique revision, even on unchanged text, so an
 older preparation cannot overwrite a newer result. Passage IDs remain stable.
 Reindexing reuses validated search vectors from the prior revision when the
-window text, pinned encoder and document prefix match.
+window text, pinned encoder and document prefix match. OCR batches separate
+pages with a unique `<<<STACKS_PAGE>>>` line, so a `---` rule inside a
+transcribed page cannot be mistaken for a boundary; checkpoints saved under
+the older prompt still load through a legacy key.
 PDF pages are read by pypdf and pypdfium2, and the better page wins. A page
 with three or more rows whose cells line up takes pypdf's layout text, which
 keeps table cells apart, unless that text breaks words the plain text has
@@ -154,16 +157,20 @@ The installed encoder can propose breaks between ordinary paragraphs; failure
 falls back to structure with a recorded warning. A boundary is encoded only
 when the merge loop could use its score: neighbors too large to join under
 `target_tokens`, or cut by structure, are split without it, and a block that
-joins neither neighbor is encoded once, as its own search window. Ordinary
+joins neither neighbor is encoded once, as its own search window. Long
+documents first screen candidates with a small mean-pooled MiniLM; a
+high-confidence continuation skips the full comparison, while every other
+boundary still uses the installed encoder, so the screen cannot create a
+split. Ordinary
 files encode the same text as before; a long document no longer encodes most
 of it twice once the 512-vector window cache is full (an invented
 600-paragraph textbook: 390k tokens to 195k, identical passages). Long logical units retain one
 identity while overlapping bounded windows provide searchable vectors. Window
 encoding uses the encoder's untruncated tokenizer, never a character-to-token
 estimate. ONNX embeddings and reranking run in process; Torch remains a
-development-only parity tool. The two encoders hold 0.7 GB or more once
-loaded (ONNX Runtime keeps its peak buffers in an arena until the session is
-dropped), so `provider.release_encoders_forever` frees them after
+development-only parity tool. The search and rerank encoders hold 0.7 GB or
+more once loaded (ONNX Runtime keeps its peak buffers in an arena until the
+session is dropped), so `provider.release_encoders_forever` frees them after
 `release_after_idle_seconds` (configs/embeddings.toml, 300) without a call. An
 in-use count guards the release, so an indexing pass is never unloaded under
 it; the next search or upload loads them again. The bundled llama-server runs
@@ -671,6 +678,34 @@ coverage but awaits native smoke tests. Section 14 defines the live-reader contr
   operation.
 - The Tauri content security policy allows only embedded assets, IPC, and the
   loopback backend.
+
+### Discovery and navigation
+
+The SPA opens on a library overview (`GET /overview`). One read-only call
+returns counts, per-course source/artifact/chat totals and last activity, the
+next open assessment date per course, upcoming assessments across live courses,
+and the most recent course chats, artifacts, and assistant threads. It never
+mutates state and never calls a model.
+
+`GET /search?q=<text>&limit=<n>` is the cross-course discovery seam. It does
+case-insensitive substring matching against course names, source filenames and
+types, exact passages inside indexed files (one hit per file at the earliest
+matching chunk), conversation titles and message text, artifact titles and
+typed content, assessment titles, assistant thread titles/messages, and
+assistant notes. Each hit carries its kind, target id, optional course and
+source context, and timestamp; the frontend maps that to the exact page and
+highlights the matched words. A passage hit opens the source viewer at its
+chunk. Search is local SQL only. It complements retrieval: retrieval answers
+from passages, while discovery finds the file, passage, chat, material, or
+deadline to open.
+
+The shell mounts one command palette app-wide. **Ctrl K** (Cmd K) opens it,
+**Ctrl J** toggles the assistant panel, and Escape closes the palette. An empty
+palette shows commands, recently opened courses (localStorage only), and the
+course list; typing shows grouped hits plus an **Ask Stacks** action for the
+same text. `/search?q=…` is the full grouped results page. Course-local lists
+also filter in place: chats by title and day group, sources by name/type and
+index status, artifacts by title/kind, and assessments by title and open/done.
 
 ## 11. Build and release
 

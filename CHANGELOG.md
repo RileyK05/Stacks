@@ -5,6 +5,20 @@ All notable changes to Stacks. Versions follow [semantic versioning](https://sem
 
 ## Unreleased
 
+### Added
+- A library overview (`GET /overview`), cross-course search (`GET /search`),
+  a `/search` results page, and a Ctrl K command palette. Search covers course
+  names, source filenames and types, exact passages inside indexed files, chat
+  titles and messages, artifacts and their typed content, assessments,
+  assistant threads, and notes.
+- The home page now shows upcoming deadlines, recent chats and study material,
+  per-course activity and indexing progress, plus course filtering, sorting,
+  and grid/list views.
+- Course chats, sources, artifacts, and assessments have local search and
+  status/kind filters.
+- **Ctrl J** now toggles the assistant panel; **Ctrl K** opens search and
+  commands.
+
 ### Changed
 - Stacks now opens to the central course and memory library. The companion is
   created only after the user presses **Open companion**.
@@ -13,6 +27,14 @@ All notable changes to Stacks. Versions follow [semantic versioning](https://sem
 - Backend, frontend, and Tauri CI gates now run on Windows x64, Apple Silicon
   macOS, and Linux x64. Release jobs assert their native architecture before
   packaging.
+- OCR now separates page transcripts with a unique `<<<STACKS_PAGE>>>` marker
+  instead of a Markdown rule. A `---` line inside a transcribed page could not
+  be told apart from the separator, so the batch was re-read one page at a
+  time; existing OCR checkpoints still load through the old prompt's identity.
+- Long-book indexing screens paragraph boundaries with a small mean-pooled
+  MiniLM before the full embedding comparison. The screen may merge an
+  obvious continuation but never split; ambiguous boundaries still get the
+  full model, so chunk spans and search windows are unchanged.
 
 ## [0.3.1] - 2026-09-28
 

@@ -77,33 +77,71 @@ src-tauri/           the desktop shell (Rust): window, backend process, plugins
 src/lib/api/         backend connection, generated schema, typed client, ApiError
 tests/helpers/      shared store runtime/API and in-memory draft test fixtures
 src/lib/stores/      runes stores: theme, toast, confirm, debug, chat,
-                     artifact, workspace, panel; office.ts (Office add-in API)
+                     artifact, workspace, panel, command palette, recent courses;
+                     office.ts (Office add-in API)
 src/lib/components/  Button, Card, TextInput, Select, Spinner, Skeleton, ErrorBanner,
                      EmptyState, Icon, Badge, Monogram, PageHeader, Popover,
                      ResizableSplit, RichText (markdown + LaTeX + sanitized HTML
                      for model output; pipeline in $lib/utils/render.ts), Quiz +
                      EditableDocument + WorkspaceHtmlView + CodeView +
                      SheetView + SlidesView + SourceChips, ModelPicker,
-                     LocalModelCard, Toaster, ConfirmHost
+                     LocalModelCard, Toaster, ConfirmHost, CommandPalette
   artifacts/         the artifact editors (notes, schedules, study decks, ...)
   course/            the course page: chats, sources, artifacts, side panel,
                      Open in Office menu
   settings/          settings cards: models, connections, Microsoft Office
 src/routes/
   companion/         optional cross-app assistant: course, context, actions, chat
-  (app)/             the app shell: my courses, trash, settings
+  (app)/             the app shell: library overview at /, search, trash, settings,
+                     assistant
     courses/[id]/    a course: saved chats, side panel, artifacts, sources
                      with live indexing state, export, Open in Office
 ```
 
 The Office add-in itself (the task pane inside Word, Excel and PowerPoint)
 is plain HTML/JS in `src/office-addin/public/`, served by the backend; see
-`docs/plan-notebook.md`.
+`docs/system.md`.
 
 Global UI feedback: `toast()` (`$lib/stores/toast.svelte`) for success/error
 snackbars, `confirmDialog()` (`$lib/stores/confirm.svelte`) for destructive
 action prompts — both mounted once in the root layout. Links to other
 sites open in the user's browser, never inside the app window.
+
+## Finding things
+
+The library home (`/`) loads `GET /overview`: per-course counts and last
+activity, upcoming assessments across every course, recent chats, recent
+artifacts, and recent assistant threads. It is a read-only snapshot; opening a
+course, chat, file, or study material always goes through that thing's real
+page.
+
+**Ctrl K** (Cmd K on macOS) opens `CommandPalette.svelte`, mounted once in the
+app shell. With an empty box it shows commands, recently opened courses
+(localStorage), and every course; typing asks `GET /search` for at most five
+hits per kind and offers **Ask Stacks** for the same text. **Ctrl J** toggles
+the assistant panel, and Escape closes the palette.
+
+`/search?q=…` is the full results page. `GET /search?q=…&limit=…` matches each
+kind case-insensitively:
+
+- course names;
+- source filenames and source types;
+- exact passages inside indexed files, one hit per file, linked to its chunk;
+- conversation titles and message text;
+- artifact titles and their typed content;
+- assessment titles;
+- assistant thread titles and message text;
+- assistant notes.
+
+Every hit carries `kind`, `target_id`, and (when relevant) the course and
+timestamp, so `$lib/utils/search.ts` can build the exact link and highlight
+the matched words without injecting HTML. Search never calls a model and never
+leaves the local database.
+
+The course page applies the same idea locally: `ChatList` filters and groups
+chats by day, `SourcesPanel` filters by filename/type and status,
+`ArtifactsPanel` filters by title and kind and sorts by edit time or title, and
+`AssessmentsPanel` filters by title and open/done state.
 
 ## Theme
 

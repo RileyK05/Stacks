@@ -4726,6 +4726,89 @@ encoder calls waste the GPU's batching (233 ms per call on DirectML vs
 ~77 ms per text batched); look-ahead batching of boundary candidates would
 help GPU machines only.
 
+## 2026-11-16 — The assistant works in the app: page context and approval cards
+
+The assistant could reach about a tenth of what the app does, and only from
+its own page. This round makes it present everywhere and lets it act, in
+two layers that later ones (a side pane for materials, background tasks)
+build on.
+
+**Presence.** A side panel opens beside any page (sidebar button, Ctrl+K,
+a floating button on phones; Esc closes). Each message carries the page it
+was sent from, read off the route alone (`pageContext` in
+`utils/assistant.ts`), plus any text the student had selected. The backend
+(`context.place`) checks every id against the others, mints handles for
+them, and points `here` at the most specific one, per kind: "here" is the
+open passage for `read` and its course for `due`. The briefing gains one
+line ("The student is looking at: c2 Biology › s3 Lecture 4.pdf") and the
+selection, fenced like course text. The panel's chip asks the backend for
+the same label (`GET /assistant/place`), so it never promises a page the
+model won't see. The panel survives navigation and, through
+sessionStorage, a full reload.
+
+**Acting.** Three tools: `open` (a course page, file, passage or material,
+or Settings/Trash), `materials` (what is saved in a course, as `m` handles),
+and `make` (the course tutor builds a guide/quiz/flashcards/mind map, which
+is saved through the same path as the Save button and opened). A tool
+returns `navigate`; the client follows it. The router sends "make … study
+guide" to `make` and "open/show me … progress" to `open`, and both reply
+without a model call, since the result is already on screen.
+
+**Approval cards replace "writes off after reading".** Each tool that
+changes something has a policy the student sets on the Assistant page: just
+do it, ask first, or never (`permissions.py`, defaults: forget asks, the
+rest act). Once course text has been read (or a selection was sent), every
+write becomes a card: stored in the reply's payload with the handles it
+named as ids, so approving it next week rebinds `c1` by id, and a course
+deleted meanwhile fails on the card instead of writing elsewhere. Approve
+(with an edit), or skip. The endpoint claims the card in a short
+transaction first, so a double click can't run it twice; a provider outage
+puts it back to pending. The injection guard is unchanged in substance:
+file text can still only *suggest*. But "I read your syllabus; add these
+six deadlines?" now works instead of being refused. Routed calls come from
+the student's message alone, so a selection does not gate them, only the
+policy does. Navigation suggested after reading material is shown as a
+link, not followed: a file can suggest where to look, never move the
+screen.
+
+Checked against the local 2B model (minicpm5-2b): with a paragraph
+selected, it proposed a note as a card and said so in its reply; approving
+it saved the note.
+
+## 2026-11-21 - Finding things: overview, cross-course search, command palette
+
+The library could only be browsed one course at a time: there was no way to
+ask whether a topic appeared in a file, a saved chat, a study guide, or an
+upcoming deadline without opening things in turn. This round adds a read-only
+discovery seam and builds the frontend around it.
+
+**Backend.** `GET /overview` returns library counts, per-course source/artifact/chat
+totals and last activity, each course's next open due date, upcoming
+assessments across live courses, and recent chats/artifacts/assistant threads.
+`GET /search` is plain local SQL: case-insensitive substring matching over
+course names, source filenames/types, exact passages in indexed files (one hit
+per file at the earliest matching chunk, linked to the source viewer at that
+chunk), chat titles and message text, artifact titles and typed JSON content,
+assessment titles, assistant thread titles/messages, and assistant notes. It
+deliberately reuses the same tables retrieval already reads instead of adding
+a new index or a model call: discovery answers "where is it?" and must point at
+the exact row, while retrieval answers "what does the material say?" and must
+cite passages.
+
+**Frontend.** The home page is now a library overview: one search box, due-next
+work, recent activity, and course cards with activity and indexing progress.
+`/search?q=...` shows grouped, highlighted results. One command palette is
+mounted app-wide on **Ctrl K**; the same box searches and offers **Ask Stacks**
+for the typed text. The assistant panel moves to **Ctrl J**. Course-local lists
+filter in place (chats grouped by day, sources by name/status, artifacts by
+title/kind, assessments by title/state).
+
+**Verification.** Backend coverage is `tests/test_discovery.py` (overview totals,
+every search kind including passage hits, case-insensitivity, trash exclusion,
+per-kind limits). The frontend gains `search.test.ts` for links and highlighting;
+svelte-check and the static build pass. Browser-checked the home dashboard,
+palette, search page, and course chat/sources/artifacts filters at desktop
+width, and the library home at a narrow (phone) width.
 ## 2026-11-27 — Native Anthropic path, Ollama Cloud, and a real-course run
 
 Stacks is a harness: the student picks provider and model, so presets ship
@@ -4879,3 +4962,42 @@ two quizzes, a study guide, "quiz me on what I got wrong", "what's due"):
   `usage_ledger` (migration 025). In the sessions above no prefix repeated:
   with first calls sized correctly the retries that would have read it are
   gone.
+
+### 2026-11-29 — OCR separators and a two-model indexing cascade
+
+Measured on the 720-page probability textbook (`Probability and Mathematical
+Statistics`, 682 text pages, 38 blank).
+
+OCR:
+- The v1 prompt separated pages with a line containing `---`. A transcribed
+  page can itself contain a Markdown rule, so a batch could not be split and
+  every page in it was re-read alone. The 720-page book took 292 calls
+  (96 eight-page, 84 four-page, 51 two-page, 61 one-page); the extra smaller
+  calls were mostly that fallback.
+- v2 (`prompt.ocr_pages`, prompts config 55) asks for `<<<STACKS_PAGE>>>` on
+  its own line. The parser still accepts v1 output. A live 2-page OCR call
+  returned exactly one marker, no `---` rule, and split correctly (3,896
+  input / 1,647 output tokens, 12 s).
+- `OcrCheckpoint` keeps the prompt text in its identity, so v2 loads v1 pages
+  through a legacy key. Verified against the live book: all 720 checkpoint
+  rows (682 nonblank) load under v2, so a reindex pays for no new OCR.
+
+Indexing:
+- Semantic boundaries were the cost: the 720-page book sent 5,739 edge
+  windows through granite-r2 and took 724.6 s for segmentation alone.
+- A 22M-parameter mean-pooled MiniLM (`Xenova/all-MiniLM-L6-v2`) now screens
+  each candidate boundary. A score at or above 0.45 merges without the full
+  comparison; everything below still runs granite-r2, so the screen cannot
+  invent a split. The threshold is above the highest score (0.4497) of any
+  boundary granite split on this book (0.37 looked safe on a 200-page slice
+  but merged three whole-book boundaries).
+- Screen edge windows are batched (64 per call): one-pair DirectML dispatches
+  made 1,200 screen calls slower than the model they replaced. Full-book
+  segmentation fell 724.6 s → 360.2 s (2.0×) with identical output: 1,994
+  passages, 2,004 search windows, 484 semantic boundaries. The 90 MB screen
+  model downloads once; if it is unavailable, indexing uses the full model.
+- Chunk sizes 640 and 768 were measured, not shipped: they cut passages to
+  1,860 and 1,776, but on ten fixed book questions expected-page top-1 fell
+  from 10/10 to 9/10 (the Bayes definition moved to a later Bayesian-methods
+  section) and mean top-3 text grew from 653 to 905/889 characters. 512
+  stays.

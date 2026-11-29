@@ -9,6 +9,11 @@ Every substantive answer shows the passages it used.
 - **One course and memory library.** Stacks opens to the central place for your
   courses, source-grounded knowledge, saved work, model setup, and the evolving
   course-memory records that stay under your control.
+- **Find anything, fast.** **Ctrl K** opens a command palette that searches
+  courses, files, the passages inside them, saved chats, study materials,
+  deadlines, assistant notes, and the words inside them. The library home shows
+  what is due, what changed recently, and how much of each course is ready to
+  ask about.
 - **An optional companion beside your work.** Press **Open companion** when you
   want a separate movable, resizable window beside a browser, PDF, or another
   app. Paste what you are looking at, then explain, find, quiz, summarize, or
