@@ -5091,3 +5091,41 @@ the synced classes. Lessons worth keeping:
   parameter threaded through every repository function. The guarantee is
   the same and checked at the points that can be bypassed
   (`plan-dual-edition.md`, rule 5).
+
+### 2026-11-29 — Postgres landed (phase 3): what made one codebase run on two engines
+
+- **Emulate the driver's transaction model, not just its SQL.** Python's
+  `sqlite3` runs reads in autocommit and opens a transaction at the first
+  write; psycopg opens one on any statement. The code's own guard against
+  holding a write lock across slow work ("index preparation cannot hold a
+  write transaction") tripped on Postgres after a plain SELECT. `PgConnection`
+  now runs psycopg in autocommit and issues BEGIN before the first write,
+  exactly like `sqlite3`.
+- **A compatibility layer beat per-query overrides.** About 35 id-list
+  expansions use `json_each`. One Postgres `json_each(text|jsonb)` yielding
+  `uuid` values absorbed all of them, because type resolution prefers the
+  `text` overload for a string parameter. The one non-id list (syllabus
+  keys) and an eval label list got portable code instead. In total, 9
+  override blocks were needed for 335 queries (DE-03).
+- **Tokenizers differ too.** Postgres's parser reads "2.2" as one number;
+  FTS5 reads two tokens. The generated `tsvector` turns punctuation into
+  spaces first, so the "Table 2.2" label pin matches exactly as on SQLite,
+  and still doesn't match "Table 2.20".
+- **Small dialect traps, each caught by a test:**
+  - `window` is a reserved word;
+  - GLOB has character classes and LIKE doesn't (they now become regular
+    expressions);
+  - Postgres infers GROUP BY dependencies only from a primary key, so
+    `chunk_id` became the primary key;
+  - an untyped NULL parameter needs a type;
+  - a plpgsql variable named like a column is ambiguous.
+- **Row-level security is the real backstop.** Raw SQL with no WHERE clause,
+  bound to owner B, counts zero of A's rows in every owner table; nothing
+  bound sees and writes nothing. The tests also assert the role isn't a
+  superuser (a superuser would bypass every policy) and that every owner
+  table forces RLS.
+- **Threads drop the bound actor.** `asyncio.to_thread` copies context, so
+  request work keeps its actor. A bare thread starts unbound, which on
+  Postgres means it sees nothing, by design. Desktop-only threads (Canvas,
+  Office, runtime) are unaffected. The web worker will bind an actor per
+  job (phase 4).

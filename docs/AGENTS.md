@@ -170,6 +170,17 @@ frontend are separate codebases; frontend talks to backend only via its API.
     through `db.without_owner`.
   - `tests/test_cross_tenant.py` must keep passing. It covers a new route
     automatically.
+- **Two dialects (`system.md` § "Postgres"):** queries are written for
+  SQLite and run on Postgres through `editions/web/postgres.py`.
+  - A query the translator can't carry gets an override in
+    `common/queries/postgres/`. `tests/test_postgres.py` names any that
+    need one.
+  - A new SQLite migration gets a Postgres twin with the same number in
+    `common/migrations/postgres/`.
+  - A test module that touches shared data opts in to both dialects
+    (`pytestmark = pytest.mark.usefixtures("dialect")`).
+  - The Postgres half needs `STACKS_TEST_PG_DSN` for a non-superuser role
+    (set in `.env` locally).
 - **Config:** tunable/versioned parameters in `configs/`, not hardcoded.
   API keys live in the OS keychain (`common/secrets.py`), never in files or
   the database; `.env` holds only optional development settings. System

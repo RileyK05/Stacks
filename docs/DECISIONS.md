@@ -135,6 +135,16 @@ small.
 `common/queries/postgres/`. If roughly a quarter or more of the named
 queries need one, stop and decide again before going further.
 
+**Measured and applied (phase 3, 2026-11-29):** of 335 named queries, 64%
+were portable as-is. 21% became portable through Postgres compatibility
+functions (`current_owner`, `now_utc`, `instr`, a `nocase` collation, an
+id-list `json_each`), and 14% looked SQLite-only. A translator idiom pass
+(the timestamp expression, `IS`, `INSERT OR IGNORE`, `group_concat`, the
+`window` alias, typed flags and NULL tests) absorbed most of those. In the
+end only **9 blocks in 6 override files** were needed: full-text search,
+JSON manipulation, fingerprints. That's far below the threshold, so no query
+builder is needed.
+
 ## DE-04 — Default for per-course cloud sync
 
 Each course is cloud-synced or local-only. Defaulting to on is convenient

@@ -157,6 +157,72 @@ Raw SQL lives in `src/backend/common/queries/`; append-only migrations live in
     device's unsent state.
   - A re-inserted key clears its tombstone.
 
+### Postgres (the web edition's database, phase 3)
+
+`editions/web/postgres.py` puts Postgres behind the same `Database` port.
+`db.connection()` dispatches on the active edition, so repository code runs
+unchanged on both dialects.
+
+- **Connections behave like Python's `sqlite3`.** Reads run in autocommit,
+  and the first write opens a transaction: psycopg is in autocommit and
+  `PgConnection` issues `BEGIN`. `in_transaction` is true only while a write
+  is pending, so "never hold a write transaction across a model call" means
+  the same on both dialects. An uncommitted transaction is rolled back on
+  close.
+- **Rows come back as on SQLite:** dicts with `UUID`, aware `datetime`,
+  decoded JSON and `bytes`. Booleans are passed as the 0/1 that SQLite
+  stores.
+- **SQL translation** (`translate`):
+  - `:name` and `?` placeholders become psycopg's, with literal `%` escaped,
+    and strings, comments and `::` casts left alone;
+  - an idiom pass rewrites the project's timestamp expression to `now()`,
+    `IS [NOT] x` to `IS [NOT] DISTINCT FROM`, `INSERT OR IGNORE` to
+    `ON CONFLICT DO NOTHING`, and `group_concat` to `string_agg`, and quotes
+    the reserved alias `window`;
+  - a placeholder used as a NULL test or a 0/1 condition gets a type.
+- **Overrides** (`common/queries/postgres/<file>.sql`) replace only the
+  blocks that still differ: full-text search, JSON manipulation, a few
+  fingerprints. `queries.get` resolves them first on Postgres.
+  `tests/test_postgres.py` fails if any query Postgres would run, override
+  or translated shared text, still contains a SQLite-only construct.
+  `backups.sql` is exempt, because it is desktop-only.
+- **Schema.** `common/migrations/postgres/036_baseline.sql` is the SQLite
+  schema at 036, applied by `migrate_postgres`. Every later SQLite migration
+  needs a Postgres twin with the same number (tested). Differences:
+  - `uuid`, `timestamptz`, `jsonb`, `bytea` and `bigint` types;
+  - `owner_id NOT NULL DEFAULT current_owner()`;
+  - `chunks.chunk_id` is the primary key;
+  - `chunks.text_search`, a generated `tsvector` over the text with
+    punctuation turned to spaces (so it tokenizes like FTS5), with a GIN
+    index, replaces FTS5;
+  - GLOB checks become regular expressions;
+  - compatibility functions: `current_owner()`, `now_utc()`, `instr()`, a
+    case-insensitive ICU collation `nocase`, and a `json_each(text|jsonb)`
+    that yields `(key, value uuid)` for id lists;
+  - one generic plpgsql trigger feeds `change_log` and `tombstones`, gated on
+    `sync.linked` as on SQLite.
+- **Row-level security** is enabled and **forced** on every table with an
+  `owner_id`, `change_log` and `tombstones` included, through the policy
+  `owner_id = current_owner()` (both `USING` and `WITH CHECK`).
+  `current_owner()` reads `stacks.owner_id`, which `PgConnection` sets from
+  the bound Actor before each statement. With nothing bound it is empty, so
+  RLS shows nothing and accepts no write: the web edition fails closed.
+  Tests prove the policy holds against raw SQL with no `WHERE` clause, and
+  that the test role isn't a superuser.
+- **Memoization.** The capability-memory memo keys on the database port's
+  `change_token`. Postgres returns `None`, so it recomputes rather than risk
+  stale rows.
+- **Locks.** Nothing takes `FOR UPDATE`. The course write-lock
+  (`UPDATE courses SET name = name`) takes Postgres's weaker `FOR NO KEY
+  UPDATE` row lock, which is the lesson from the hosted deadlock (notes,
+  2026-11-29).
+- **Tests.** A module opts in to both dialects with `pytestmark =
+  pytest.mark.usefixtures("dialect")`. The Postgres half needs
+  `STACKS_TEST_PG_DSN`, from the environment or `.env`, for a non-superuser
+  role that owns its database. A test that exercises SQLite itself carries
+  `@pytest.mark.sqlite_only`. CI's `postgres` job runs `pytest -k postgres`
+  against a Postgres 18 container.
+
 The data directory contains:
 
 - `course_assistant.db`: courses, source metadata, chunks, locators, retrieval
