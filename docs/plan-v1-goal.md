@@ -70,6 +70,7 @@ Recorded as V1 defaults in `DECISIONS.md`. Each can be revisited after V1.
    .venv/Scripts/python -m mypy src
    (frontend dirs) npm run check && npm test   # regenerate API types first
    .venv/Scripts/python -m scripts.scan_secrets  # from phase 0 on
+   .venv/Scripts/python -m scripts.check_core_imports  # from phase 1 on
    ```
    From phase 3 on, pytest also runs the Postgres suite when
    `STACKS_TEST_PG_DSN` is set. It must be set from phase 3.
@@ -386,7 +387,7 @@ After phase 7, don't open a PR. Report to the user:
 | Phase | Status | Commits |
 |---|---|---|
 | 0 Foundation | **done** 2026-11-29 (1577 tests, ruff, mypy, svelte-check, 65 frontend tests, build, cargo check, secret scan) | c06b166, 1af7841, + docs commit |
-| 1 Ports | not started | |
+| 1 Ports | **done** 2026-11-29 (1599 tests, existing tests unmodified; API schema byte-identical; ruff, mypy, core-import check, secret scan) | see `git log --grep "Phase 1"` |
 | 2 Tenancy + sync metadata | not started | |
 | 3 Postgres adapter | not started | |
 | 4 Web identity, metering, proxy | not started | |

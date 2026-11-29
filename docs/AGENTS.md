@@ -106,7 +106,9 @@ src/
     office_addin/  # connect Office: certificate, registration, HTTPS pane host
     office_reader/ # read-only Office text readers (package / OCR / scrape)
     api/           # FastAPI routers including companion, conversations, artifacts
-    main.py        # ASGI app: the API at /api, the Office bridge at /office
+    ports/         # what the core runs on: database, secrets, blobs, jobs, costs, Actor, Edition
+    editions/      # adapters + app shape per edition (desktop = default; web = hosted)
+    main.py        # ASGI app built from the active edition: the API at /api
     serve.py       # the backend process the desktop shell runs
     version.py     # app name + version (scripts/set_version.py)
     common/
@@ -230,6 +232,9 @@ mechanical, prompt version is stamped into every run log under `runs/`.
 
 - Read `docs/project.md` and `docs/system.md` before making structural changes.
 - Before writing code, look at existing patterns and reuse `src/backend/common/`.
+- Core packages reach the keychain, database engine, stored files, jobs and
+  metering only through `src.backend.ports` (`system.md` § "Editions and
+  ports"). `python -m scripts.check_core_imports` must pass.
 - Verify changes run and, where possible, pass tests + lint + typecheck.
 - Never commit unless explicitly requested.
 

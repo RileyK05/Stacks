@@ -59,6 +59,44 @@ The companion is created on demand and closing it destroys only that webview.
 Closing the library exits Stacks and shuts down the backend. There is no tray
 process.
 
+### Editions and ports
+
+The backend is assembled from the active **edition**
+(`src/backend/ports/edition.py`). An edition is one bundle of:
+- **adapters:** `database`, `secrets`, `blobs`, `jobs`, `costs`;
+- **what the API mounts:** routers plus the request dependencies that gate
+  them;
+- **who a request acts for:** `current_actor`, returning an `Actor` with an
+  owner id, the edition and how the caller was authenticated;
+- **lifecycle:** startup and shutdown steps.
+
+`create_api()` mounts exactly the edition's routers, and the lifespan runs
+its startup steps, then its services, then its shutdown steps. A router an
+edition doesn't list is never imported or mounted, so no flag can enable a
+desktop-only feature elsewhere.
+
+The desktop edition (`editions/desktop`) is the default, and nothing opts
+in to it:
+
+| Port | Desktop adapter | Wraps |
+|---|---|---|
+| `database()` | `SQLiteDatabase` | `common/db.py`; classifies busy, unique-violation and missing-table errors |
+| `secrets()` | `KeychainSecretStore` | `common/secrets.py` (OS credential store) |
+| `blobs()` | `LocalBlobStore` | `common/storage.py` file functions, keyed by (course, source) |
+| `active().jobs` | `InProcessJobs` | the ingestion worker's wake-up and the five in-process services |
+| `costs()` | `LocalCostMeter` | `usage_repo`: the user's optional cloud budget before a call (skipped for local models), the usage ledger after |
+| `current_actor` | `local_actor` | one local owner per database, created once in `app_settings` (`identity.local_owner_id`) |
+
+Adapters look their seam up at call time, so a monkeypatched seam in a test
+also takes effect through the port. The core packages (`ingest`, `rag`,
+`retrieval`, `graph`, `artifacts`, `student_model`, `tutor`, `assistant`,
+`memory`, `evals`) use only the ports. They never import `keyring`,
+`sqlite3`, the keychain module or an edition, never call storage's file
+functions, and never read a data-folder setting.
+`scripts/check_core_imports.py` (run by `tests/test_core_imports.py`)
+enforces this. The web edition (`editions/web`) supplies its own adapters
+behind the same ports (`docs/plan-dual-edition.md`).
+
 ## 3. Data and storage
 
 SQLite is the source of truth. Connections enable WAL, foreign keys, and FTS5.
