@@ -16,7 +16,11 @@ from src.backend.common.usage_repo import BudgetExceededError
 from src.backend.ingest import extract, runs, structure
 from src.backend.ingest.config import load_ingestion_config
 from src.backend.ingest.ocr_checkpoint import OcrCheckpoint
-from src.backend.ingest.ocr_pages import split_ocr_pages
+from src.backend.ingest.ocr_pages import (
+    LEGACY_OCR_PROMPTS,
+    OCR_PROMPT,
+    split_ocr_pages,
+)
 from src.backend.ingest.pipeline import (
     IngestionPipelineError,
     StageHandler,
@@ -214,10 +218,11 @@ class IngestionHandlers:
                 self._ocr_checkpoint = OcrCheckpoint.create(
                     self.source.source_id,
                     self.source.file_hash,
-                    load_prompt("ocr"),
+                    load_prompt(OCR_PROMPT),
                     endpoint,
                     self.ocr_scale,
                     self.ocr_max_image_pixels,
+                    legacy_prompts=[load_prompt(name) for name in LEGACY_OCR_PROMPTS],
                 )
                 recognized = self._ocr_checkpoint.load(self.conn, indexes)
         remaining = [index for index in indexes if index not in recognized]
@@ -299,7 +304,7 @@ class IngestionHandlers:
                 with generation.operation() as operation:
                     result = provider.generate(
                         task,
-                        load_prompt("ocr"),
+                        load_prompt(OCR_PROMPT),
                         course_id=self.source.course_id,
                         images=[page.image for page in rendered],
                     )

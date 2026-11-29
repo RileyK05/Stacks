@@ -14,15 +14,18 @@ warned latin-1 fallback.
 from __future__ import annotations
 
 import codecs
+import html
 import io
 import logging
 import math
 import re
+import subprocess
+import tempfile
 import threading
 from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, replace
-from pathlib import PurePath
+from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, Any, BinaryIO
 from uuid import UUID, uuid4
 
@@ -53,6 +56,36 @@ _TEXT_MIME_EXACT = {
     "application/json",
     "application/xml",
     "application/yaml",
+}
+_TRANSCRIPT_MIMES = {"text/vtt", "application/x-subrip"}
+_IPYNB_MIME = "application/x-ipynb+json"
+TRANSCRIBABLE_MIME_TYPES = frozenset(
+    {
+        "audio/wav",
+        "audio/x-wav",
+        "audio/mpeg",
+        "audio/mp4",
+        "audio/x-m4a",
+        "audio/flac",
+        "audio/ogg",
+        "video/mp4",
+        "video/quicktime",
+        "video/webm",
+        "video/x-matroska",
+    }
+)
+_MEDIA_SUFFIX = {
+    "audio/wav": ".wav",
+    "audio/x-wav": ".wav",
+    "audio/mpeg": ".mp3",
+    "audio/mp4": ".m4a",
+    "audio/x-m4a": ".m4a",
+    "audio/flac": ".flac",
+    "audio/ogg": ".ogg",
+    "video/mp4": ".mp4",
+    "video/quicktime": ".mov",
+    "video/webm": ".webm",
+    "video/x-matroska": ".mkv",
 }
 _PDF_MIME = "application/pdf"
 _OFFICE = "application/vnd.openxmlformats-officedocument"
@@ -106,7 +139,10 @@ _CAMEL_JOIN = re.compile(r"[a-z][A-Z]")
 # half. Keep in sync with extract()'s dispatch (they share the module so
 # drift fails loudly at the dispatch's UnsupportedSourceTypeError).
 INGESTABLE_MIME_TYPES = frozenset(
-    _TEXT_MIME_EXACT | {_PDF_MIME, _DOCX_MIME, _PPTX_MIME, _XLSX_MIME}
+    _TEXT_MIME_EXACT
+    | _TRANSCRIPT_MIMES
+    | TRANSCRIBABLE_MIME_TYPES
+    | {_PDF_MIME, _DOCX_MIME, _PPTX_MIME, _XLSX_MIME, _IPYNB_MIME}
 )
 
 # What a browser or webview reports for a picked file is a guess from the
@@ -116,7 +152,9 @@ INGESTABLE_MIME_TYPES = frozenset(
 # Trusting it verbatim rejected ordinary notes files as "unsupported".
 SUPPORTED_FILES_HINT = (
     "Supported: PDF, Word (.docx), PowerPoint (.pptx), Excel (.xlsx), "
-    "Markdown, plain text, CSV, JSON, XML and YAML files."
+    "Markdown, plain text, CSV, JSON, XML and YAML files, Jupyter notebooks, "
+    "source code, WebVTT/SRT transcripts, and audio/video when local Whisper "
+    "transcription is configured."
 )
 _MIME_ALIASES = {
     "application/x-pdf": _PDF_MIME,
@@ -142,6 +180,41 @@ _EXTENSION_MIME = {
     ".xml": "application/xml",
     ".yaml": "application/yaml",
     ".yml": "application/yaml",
+    ".vtt": "text/vtt",
+    ".srt": "application/x-subrip",
+    ".ipynb": _IPYNB_MIME,
+    # Source code is text; the source type (and locator labels) carry the
+    # meaning, not a separate extractor.
+    ".py": "text/plain",
+    ".js": "text/plain",
+    ".ts": "text/plain",
+    ".tsx": "text/plain",
+    ".jsx": "text/plain",
+    ".java": "text/plain",
+    ".c": "text/plain",
+    ".h": "text/plain",
+    ".cpp": "text/plain",
+    ".cc": "text/plain",
+    ".cs": "text/plain",
+    ".go": "text/plain",
+    ".rs": "text/plain",
+    ".rb": "text/plain",
+    ".php": "text/plain",
+    ".r": "text/plain",
+    ".sql": "text/plain",
+    ".sh": "text/plain",
+    ".tex": "text/plain",
+    ".html": "text/plain",
+    ".css": "text/plain",
+    ".wav": "audio/wav",
+    ".mp3": "audio/mpeg",
+    ".m4a": "audio/mp4",
+    ".flac": "audio/flac",
+    ".ogg": "audio/ogg",
+    ".mp4": "video/mp4",
+    ".mov": "video/quicktime",
+    ".webm": "video/webm",
+    ".mkv": "video/x-matroska",
 }
 
 
@@ -212,6 +285,10 @@ class UnsupportedSourceTypeError(RuntimeError):
     def __init__(self, mime_type: str) -> None:
         self.mime_type = mime_type
         super().__init__(f"no text extraction handler for mime type: {mime_type}")
+
+
+class TranscriptionError(RuntimeError):
+    """Local audio/video transcription is disabled, misconfigured or failed."""
 
 
 class EmptyExtractionError(RuntimeError):
@@ -548,6 +625,250 @@ def _pdf_locators(
     return tuple(spans)
 
 
+_TIMESTAMP = re.compile(r"(?:(\d{1,2}):)?(\d{1,2}):(\d{2})[.,](\d{1,3})")
+_CUE_BLOCK = re.compile(
+    r"(?:^|\n)(?:\d+\s*\n)?"
+    r"((?:\d{1,2}:)?\d{1,2}:\d{2}[.,]\d{1,3})\s*-->\s*"
+    r"((?:\d{1,2}:)?\d{1,2}:\d{2}[.,]\d{1,3})[^\n]*\n"
+    r"(.*?)(?=\n\s*\n|\Z)",
+    re.DOTALL,
+)
+
+
+def _cue_seconds(value: str) -> float:
+    match = _TIMESTAMP.fullmatch(value.strip())
+    if match is None:
+        return 0.0
+    hours = int(match.group(1) or 0)
+    minutes = int(match.group(2))
+    seconds = int(match.group(3))
+    millis = int(match.group(4).ljust(3, "0")[:3])
+    return hours * 3600 + minutes * 60 + seconds + millis / 1000
+
+
+def _clock(seconds: float) -> str:
+    total = max(0, int(seconds))
+    hours, remainder = divmod(total, 3600)
+    minutes, secs = divmod(remainder, 60)
+    return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
+
+
+def _transcribe_source(
+    course_id: UUID,
+    source_id: UUID,
+    mime_type: str,
+    stored_encoding: str | None,
+) -> ExtractedSource:
+    """Run the user's local whisper.cpp binary over a stored recording.
+
+    Nothing leaves the machine. ffmpeg is required for video and non-WAV
+    audio; WAV can be passed straight through. The binary writes VTT, which
+    becomes the same timestamped transcript a manual .vtt upload produces."""
+    from src.backend.common.transcription_config import (
+        load_transcription_policy,
+        transcription_available,
+    )
+
+    policy = load_transcription_policy().whisper
+    if not transcription_available(load_transcription_policy()):
+        raise TranscriptionError(
+            "audio and video need local Whisper transcription; set the "
+            "binary and model paths in configs/transcription.toml"
+        )
+    data = storage.read_stored(
+        course_id,
+        source_id,
+        stored_encoding,
+        max_decompressed_bytes=load_lifecycle_policy().max_decompressed_bytes,
+    )
+    with tempfile.TemporaryDirectory(prefix="stacks-whisper-") as directory:
+        folder = Path(directory)
+        source = folder / f"input{_MEDIA_SUFFIX.get(mime_type, '.wav')}"
+        source.write_bytes(data)
+        audio = source
+        if mime_type not in ("audio/wav", "audio/x-wav"):
+            if not policy.ffmpeg:
+                raise TranscriptionError(
+                    "this recording needs ffmpeg to become WAV audio; set "
+                    "ffmpeg in configs/transcription.toml"
+                )
+            audio = folder / "audio.wav"
+            try:
+                converted = subprocess.run(
+                    [
+                        policy.ffmpeg,
+                        "-y",
+                        "-i",
+                        str(source),
+                        "-ar",
+                        "16000",
+                        "-ac",
+                        "1",
+                        "-c:a",
+                        "pcm_s16le",
+                        str(audio),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=600,
+                    check=False,
+                )
+            except (OSError, subprocess.SubprocessError) as err:
+                raise TranscriptionError(
+                    f"ffmpeg could not read this file: {err}"
+                ) from err
+            if converted.returncode != 0 or not audio.is_file():
+                raise TranscriptionError(
+                    "ffmpeg could not convert this recording to WAV audio"
+                )
+        output = folder / "transcript"
+        command = [
+            policy.binary,
+            "-m",
+            policy.model,
+            "-f",
+            str(audio),
+            "-ovtt",
+            "-of",
+            str(output),
+            "-l",
+            policy.language or "auto",
+        ]
+        if policy.threads:
+            command += ["-t", str(policy.threads)]
+        try:
+            result = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                timeout=900,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as err:
+            raise TranscriptionError(f"whisper.cpp could not run: {err}") from err
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout or "").strip()[-300:]
+            raise TranscriptionError(
+                "whisper.cpp could not transcribe this recording"
+                + (f": {detail}" if detail else "")
+            )
+        vtt = output.with_suffix(".vtt")
+        if not vtt.is_file():
+            raise TranscriptionError("whisper.cpp produced no VTT transcript")
+        text = clean_text(vtt.read_text(encoding="utf-8", errors="replace"))
+        return _transcript_source(text, source_id)
+
+
+def _notebook_source(raw: str, source_id: UUID) -> ExtractedSource:
+    """Notebook cells as addressable passages: markdown prose and code."""
+    import json
+
+    try:
+        payload = json.loads(raw)
+    except ValueError as err:
+        raise EmptyExtractionError(source_id) from err
+    cells = payload.get("cells") if isinstance(payload, dict) else None
+    if not isinstance(cells, list):
+        raise EmptyExtractionError(source_id)
+    pieces: list[str] = []
+    spans: list[LocatorSpan] = []
+    offset = 0
+    for index, cell in enumerate(cells, 1):
+        if not isinstance(cell, dict):
+            continue
+        source = cell.get("source")
+        text = "".join(source) if isinstance(source, list) else str(source or "")
+        text = clean_text(text).strip()
+        if not text:
+            continue
+        if pieces:
+            offset += 2
+        start = offset
+        offset += len(text)
+        kind = str(cell.get("cell_type") or "cell")
+        spans.append(
+            LocatorSpan(
+                locator_id=uuid4(),
+                locator_type="cell",
+                start=start,
+                end=offset,
+                label=f"cell {index}",
+                description=kind,
+            )
+        )
+        pieces.append(text)
+    if not pieces:
+        raise EmptyExtractionError(source_id)
+    return ExtractedSource(text="\n\n".join(pieces), locators=tuple(spans))
+
+
+def _transcript_source(text: str, source_id: UUID) -> ExtractedSource:
+    """WebVTT/SRT cues, grouped into timestamped passages.
+
+    Citations point at the passage's start time; its locator description
+    carries the end. Cue text is stripped of markup and HTML entities.
+    """
+    cues: list[tuple[float, float, str]] = []
+    for match in _CUE_BLOCK.finditer(text):
+        body = re.sub(r"<[^>]+>", "", match.group(3))
+        body = html.unescape(body)
+        lines = [
+            line.strip()
+            for line in body.splitlines()
+            if line.strip()
+            and not line.strip().upper().startswith(("NOTE", "STYLE", "REGION"))
+        ]
+        if not lines:
+            continue
+        cues.append(
+            (
+                _cue_seconds(match.group(1)),
+                _cue_seconds(match.group(2)),
+                " ".join(lines),
+            )
+        )
+    if not cues:
+        raise EmptyExtractionError(source_id)
+    pieces: list[str] = []
+    spans: list[LocatorSpan] = []
+    offset = 0
+    group: list[tuple[float, float, str]] = []
+
+    def flush() -> None:
+        nonlocal offset
+        if not group:
+            return
+        body = " ".join(cue[2] for cue in group)
+        start = group[0][0]
+        end = group[-1][1]
+        if pieces:
+            offset += 2  # the "\n\n" join between passages
+        char_start = offset
+        offset += len(body)
+        spans.append(
+            LocatorSpan(
+                locator_id=uuid4(),
+                locator_type="timestamp",
+                start=char_start,
+                end=offset,
+                label=_clock(start),
+                description=f"ends {_clock(end)}",
+            )
+        )
+        pieces.append(body)
+        group.clear()
+
+    for cue in cues:
+        if group and (
+            cue[1] - group[0][0] > 45
+            or sum(len(item[2]) for item in group) + len(cue[2]) > 900
+        ):
+            flush()
+        group.append(cue)
+    flush()
+    return ExtractedSource(text="\n\n".join(pieces), locators=tuple(spans))
+
+
 def extract(
     course_id: UUID,
     source_id: UUID,
@@ -571,6 +892,16 @@ def extract(
             # the stage fails loudly there with an actionable message.
             raise ScannedPdfNeedsOcrError(source_id)
         return _source_from_pages(page_texts, report)
+    if mime_type in TRANSCRIBABLE_MIME_TYPES:
+        return _transcribe_source(course_id, source_id, mime_type, stored_encoding)
+    if mime_type == _IPYNB_MIME:
+        return _notebook_source(
+            read_decoded(course_id, source_id, stored_encoding), source_id
+        )
+    if mime_type in _TRANSCRIPT_MIMES:
+        return _transcript_source(
+            clean_text(read_decoded(course_id, source_id, stored_encoding)), source_id
+        )
     if mime_type in _TEXT_MIME_EXACT:
         text = clean_text(read_decoded(course_id, source_id, stored_encoding))
         if not text.strip():

@@ -1,0 +1,18 @@
+[version]
+transcription_config_version = "1"
+
+[whisper]
+# Optional local lecture transcription. Nothing is uploaded: Stacks runs the
+# selected whisper.cpp binary on this computer. Leave disabled until both
+# paths point at real files.
+enabled = false
+# Absolute path to whisper.cpp's CLI (for example whisper-cli.exe).
+binary = ""
+# Absolute path to the ggml model (for example ggml-base.en.bin).
+model = ""
+# Absolute path to ffmpeg; needed for video or non-WAV audio. WAV can run
+# without it.
+ffmpeg = ""
+language = "auto"
+# 0 lets whisper.cpp choose.
+threads = 0

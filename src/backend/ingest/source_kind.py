@@ -20,6 +20,30 @@ logger = logging.getLogger(__name__)
 # name or the first page says syllabus.
 _WIDE_RATIO = 16 / 9
 _WIDE_TOLERANCE = 0.08
+_CODE_SUFFIXES = {
+    ".py",
+    ".js",
+    ".ts",
+    ".tsx",
+    ".jsx",
+    ".java",
+    ".c",
+    ".h",
+    ".cpp",
+    ".cc",
+    ".cs",
+    ".go",
+    ".rs",
+    ".rb",
+    ".php",
+    ".r",
+    ".sql",
+    ".sh",
+    ".tex",
+    ".html",
+    ".css",
+    ".ipynb",
+}
 
 
 def infer_source_type(
@@ -28,7 +52,16 @@ def infer_source_type(
     first_page_text: str = "",
     page_sizes: Sequence[tuple[float, float]] = (),
 ) -> SourceType:
-    if mime == _PPTX_MIME or Path(filename).suffix.lower() == ".pptx":
+    suffix = Path(filename).suffix.lower()
+    if suffix in (".vtt", ".srt"):
+        return SourceType.VIDEO
+    if suffix in {".mp3", ".m4a", ".wav", ".flac", ".ogg"}:
+        return SourceType.AUDIO
+    if suffix in {".mp4", ".mov", ".webm", ".mkv"}:
+        return SourceType.VIDEO
+    if suffix in _CODE_SUFFIXES:
+        return SourceType.CODE
+    if mime == _PPTX_MIME or suffix == ".pptx":
         return SourceType.SLIDES
     if page_sizes and _near_widescreen(page_sizes[0]):
         return SourceType.SLIDES

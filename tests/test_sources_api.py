@@ -304,12 +304,12 @@ def test_unsupported_upload_names_the_file_and_what_is_supported(
     response = _upload(
         client,
         course_id,
-        "lecture.mp4",
+        "archive.zip",
         b"not a document",
-        "video/mp4",
+        "application/zip",
     )
     assert response.status_code == 415
-    assert "lecture.mp4" in response.json()["detail"]
+    assert "archive.zip" in response.json()["detail"]
     assert "PDF" in response.json()["detail"]
 
 
