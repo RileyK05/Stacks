@@ -104,12 +104,20 @@ them.
 - A **model id** is needed that isn't already in `configs/models/` (never
   invent one).
 
-## Prerequisite from the user (before phase 3)
+## Local Postgres (phase 3 sets it up)
 
-Create a dev database and role in the local PostgreSQL 18 (for example
-`stacks_dev` owned by `stacks_dev`, plus `stacks_test` for the test suite),
-and put both DSNs in `.env` as `STACKS_PG_DSN` and `STACKS_TEST_PG_DSN`.
-Phases 0–2 don't need it. If it's missing when phase 3 starts, stop and ask.
+`.env` already holds superuser settings (`PG*`) for the local PostgreSQL 18
+from the hosted era, and that server has an old `course_assistant` database
+(47 tables, hosted schema). **Leave `course_assistant` untouched:** don't
+read its rows, migrate it or drop it.
+
+Phase 3's first task uses the existing `PG*` settings to create two
+non-superuser roles and databases, `stacks_dev` and `stacks_test`, each owned
+by its role. It generates their passwords, writes the DSNs to `.env` as
+`STACKS_PG_DSN` and `STACKS_TEST_PG_DSN`, and never prints a password. The
+app and tests then connect only through those roles. A superuser bypasses
+row-level security, so tests run as `postgres` would prove nothing. If the
+`PG*` settings don't connect, stop and ask.
 
 ---
 
@@ -201,16 +209,18 @@ tests pass; desktop behaves the same.
 
 ## Phase 3: Postgres adapter
 
-Needs the prerequisite DSNs.
-
 Tasks:
+0. Create the `stacks_dev` / `stacks_test` roles and databases as described
+   in "Local Postgres" above.
 1. Add `psycopg[binary]`. A Postgres `Database` adapter with the same
    row decoding contract as `common/db.py` (UUID, aware UTC datetimes, JSON,
    dicts).
 2. Postgres migrations under `common/migrations/postgres/`: a baseline equal
    to the SQLite schema at 036, plus row-level security policies keyed on
-   `owner_id` (session setting set per request from the `Actor`). The runner
-   picks the set by dialect.
+   `owner_id` (session setting set per request from the `Actor`). Every
+   owner-scoped table gets `ENABLE` **and** `FORCE ROW LEVEL SECURITY`,
+   because each role owns its database and table owners bypass policies
+   without `FORCE`. The runner picks the set by dialect.
 3. Measure query divergence and report the count (DE-03). Write overrides in
    `common/queries/postgres/` for those that differ. `queries.get` resolves
    dialect first.
