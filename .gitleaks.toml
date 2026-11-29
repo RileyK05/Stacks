@@ -1,0 +1,19 @@
+# gitleaks configuration (CI job "Secret scan"). The default rules apply;
+# this file only names what is safe to skip. scripts/scan_secrets.py is the
+# local first layer and honors the same intent.
+title = "Stacks"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Generated files and deliberate fixtures"
+paths = [
+  '''(^|/)package-lock\.json$''',
+  '''(^|/)Cargo\.lock$''',
+  '''(^|/)schema\.d\.ts$''',
+  '''^constraints\.txt$''',
+]
+regexes = [
+  '''scan-secrets: allow''',
+]

@@ -1,0 +1,49 @@
+# Security and version updates. Dependabot opens pull requests, and pull
+# requests run CI, so version updates are monthly and grouped to keep CI
+# minutes low; security updates arrive whenever an advisory lands.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      python:
+        patterns: ["*"]
+    open-pull-requests-limit: 2
+
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      npm:
+        patterns: ["*"]
+    open-pull-requests-limit: 2
+
+  - package-ecosystem: npm
+    directory: /src/office-addin
+    schedule:
+      interval: monthly
+    groups:
+      office-addin:
+        patterns: ["*"]
+    open-pull-requests-limit: 1
+
+  - package-ecosystem: cargo
+    directory: /apps/desktop/src-tauri
+    schedule:
+      interval: monthly
+    groups:
+      cargo:
+        patterns: ["*"]
+    open-pull-requests-limit: 1
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
+    open-pull-requests-limit: 1

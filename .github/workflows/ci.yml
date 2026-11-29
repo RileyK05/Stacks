@@ -18,6 +18,25 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # The repo is public: no secret may land in it (docs/plan-dual-edition.md,
+  # security rule 2). The repo's own pattern scan runs first; gitleaks scans
+  # the full history as the second layer.
+  secrets:
+    name: Secret scan
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Pattern scan
+        run: python -m scripts.scan_secrets
+      - uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
   backend:
     name: Backend / ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
@@ -118,10 +137,10 @@ jobs:
           cache-dependency-path: |
             src/frontend/package-lock.json
             src/office-addin/package-lock.json
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           components: clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: src/frontend/src-tauri
       - name: Install
