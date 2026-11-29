@@ -111,6 +111,10 @@ the-machine property of `embed_*`. **Open:** which model is shared, or
 whether to accept server re-embedding. Decide in phase 3, measured against
 dyno memory and per-token embedding cost.
 
+**V1 default (2026-11-29):** both editions use the desktop's ONNX model, so
+embeddings sync as write-once data. Revisit at deploy against real dyno
+memory.
+
 ## DE-03 — Postgres query strategy
 
 Queries are raw SQL in `common/queries/*.sql` with SQLite-specific pieces
@@ -120,6 +124,10 @@ whole layer. **Recommendation:** measure how many queries actually diverge
 before choosing. Overrides keep the no-ORM convention if the count is
 small.
 
+**V1 default (2026-11-29):** per-dialect overrides in
+`common/queries/postgres/`. If roughly a quarter or more of the named
+queries need one, stop and decide again before going further.
+
 ## DE-04 — Default for per-course cloud sync
 
 Each course is cloud-synced or local-only. Defaulting to on is convenient
@@ -128,12 +136,16 @@ nothing leaves the machine unless the user asks. **Open:** the default for
 new courses, and whether existing courses are offered for sync at first
 sign-in.
 
+**V1 default (2026-11-29):** off for every course, with a one-time offer
+at first sign-in to choose which existing courses to sync.
+
 ## DE-05 — Web rendering and hosting shape
 
 **Recommendation:** a static SvelteKit SPA served same-origin by the API
 dyno. That means simpler cookies and CSRF, no CORS, and one dyno. SSR adds a
 Node dyno and is worth it only for public pages that need to be indexed.
-**Open** until phase 5b.
+**V1 default (2026-11-29):** the recommendation. The web API process
+serves the static build at `/` and the API at `/api`.
 
 ## DE-06 — Object storage provider
 
@@ -141,3 +153,6 @@ Raw files and exports need S3-compatible storage. Egress matters because sync
 downloads files to other devices. **Open:** provider, chosen on storage price,
 egress price, available student credits and signed-URL support. Decide
 before phase 6.
+
+**V1 default (2026-11-29):** none needed. V1 uses a filesystem adapter
+behind the same blob-storage port.

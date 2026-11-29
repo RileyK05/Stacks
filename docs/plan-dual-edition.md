@@ -1,5 +1,9 @@
 # Plan: two editions over one core (2026-11-29)
 
+**Execution:** V1 (phases 0–5b and 7, running locally; deploy and
+billing come after) is specified task by task in `docs/plan-v1-goal.md`,
+which goal mode runs one phase at a time.
+
 **Status:** active plan. Per the documentation lifecycle in `AGENTS.md`, this
 file is temporary. As each phase lands, its lasting contracts move into
 `system.md` (behavior), `project.md` (scope), `AGENTS.md` (rules) and
@@ -263,6 +267,14 @@ the phase that adds it.
 
 Desktop keeps shipping throughout. Each phase ends with green tests, lint,
 typecheck and the stated evidence.
+
+**Delivery:** GitHub Actions minutes are nearly used up, so all phases land
+as **one pull request at the end**, on `phase0/land-pending-work`. Until
+then every check runs locally (pytest, ruff, mypy, svelte-check, npm test).
+Pushing the branch is free, because CI only runs on pull requests and pushes
+to `main`. Where a phase says "CI is green", read it as "the local checks
+pass". New CI jobs (gitleaks, the Postgres matrix) are written in phase 0
+and phase 3, but they first run on the final PR.
 
 0. **Foundation.** Commit and push current work. Rules 1–4. Move
    `src/frontend` → `apps/desktop` under npm workspaces (Tauri paths,
