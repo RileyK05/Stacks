@@ -14,6 +14,7 @@ from src.backend.common import courses_repo, storage, usage_repo
 from src.backend.common.db import connection
 from src.backend.common.schemas.base import IngestionStatus
 from src.backend.ingest import runs
+from src.backend.ingest.ocr_pages import OCR_PAGE_MARKER
 from src.backend.ingest.orchestrator import run_ingestion
 from src.backend.ingest.pipeline import IngestionPipelineError
 from src.backend.rag.store import EXTRACTION_VERSION
@@ -241,6 +242,7 @@ def test_scanned_pdf_is_ocrd_and_recorded(
     # OCR is the first call; per-chunk concept extraction now runs after it
     # (its stub reply is not concept JSON, so it contributes nothing here).
     assert calls[0]["task"] == "ocr"
+    assert OCR_PAGE_MARKER in calls[0]["prompt"], "OCR uses the unique page marker"
     assert len(calls[0]["images"]) == 2, "both rendered pages reach the model"
     statuses = {row["stage"]: row["status"] for row in _stage_rows(run_id)}
     assert statuses["ocr"] == "succeeded"

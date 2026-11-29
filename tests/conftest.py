@@ -108,6 +108,19 @@ def _encoders_on_cpu(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _no_boundary_model_download(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The optional boundary screen would download a model on first use.
+    Tests that exercise it install their own fake; every other test keeps
+    the full-comparison path and never touches the network."""
+    from src.backend.common import provider
+
+    def unavailable(texts):
+        raise provider.ProviderUnavailableError("boundary screen disabled in tests")
+
+    monkeypatch.setattr(provider, "embed_boundary_texts", unavailable)
+
+
+@pytest.fixture(autouse=True)
 def _fresh_prompt_cache_history() -> Iterator[None]:
     from src.backend.common import prompt_cache
 

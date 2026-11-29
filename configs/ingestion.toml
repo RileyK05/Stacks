@@ -1,4 +1,4 @@
-pipeline_version = "6"
+pipeline_version = "7"
 max_attempts = 2
 retry_backoff_seconds = 0.5
 retry_backoff_multiplier = 2.0
@@ -11,11 +11,12 @@ poll_interval_seconds = 30
 
 # OCR rasterization for image-only PDFs (the multimodal model does the
 # recognition; these bound how much we render before calling it). A scan
-# longer than max_pages is truncated — the cap keeps one upload from
-# fanning out into hundreds of billed model calls. scale is the render
-# resolution multiplier (2.0 ≈ 144 DPI at PDF's 72 DPI base).
+# longer than max_pages is truncated. 720 covers the supplied probability
+# textbook while still bounding one upload's billed model calls; the OCR
+# checkpoint makes a retry resume instead of starting over. scale is the
+# render resolution multiplier (2.0 ≈ 144 DPI at PDF's 72 DPI base).
 [ocr]
-max_pages = 50
+max_pages = 720
 scale = 2.0
 batch_pages = 4
 max_image_pixels = 8000000
@@ -36,7 +37,7 @@ handler_version = "3"
 
 [[stages]]
 name = "ocr"
-handler_version = "2"
+handler_version = "3"
 
 [[stages]]
 name = "prepare_passages"

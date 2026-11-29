@@ -1,0 +1,11 @@
+# Claude Haiku 5.5 (the 5.5 model, not Haiku 4.5). Pin Anthropic's
+# output_config.effort: the API default varies by model, and high effort on
+# a flash model costs more without helping grounded course answers. Medium
+# is the low/medium setting this course work is budgeted for. Adaptive
+# thinking stays on; OCR and conversation summaries turn it off through
+# configs/generation.toml.
+model = "claude-haiku-5-5"
+reasoning = true
+effort = "medium"
+context_window_tokens = 1000000
+notes = "Claude Haiku 5.5 at medium effort for cost-controlled course work."

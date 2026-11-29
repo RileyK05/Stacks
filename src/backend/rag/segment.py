@@ -31,6 +31,10 @@ _SENTENCE_END = re.compile(r"[.!?][\"')\]]*(?:\s|$)")
 # A proof, example, table, or equation is one unit. Splitting it would
 # separate the claim from its ending, or a row from its header.
 _ATOMIC = frozenset({"table", "equation", "proof", "example"})
+# Edge texts sent to the boundary screen per call. The screen model is
+# small, but a one-pair call still pays a fixed dispatch cost; batching a
+# run of them removes that cost without holding a large activation buffer.
+PREFETCH_SCREEN = 64
 
 
 @dataclass(frozen=True)
@@ -331,22 +335,20 @@ def _absorb_thin(
     return result
 
 
-def segment(
+def _layout(
     text: str,
     policy: PassagePolicy,
-    *,
-    encode: Callable[[list[str]], ArrayLike] | None = None,
-    token_count: Callable[[str], int] | None = None,
-    structure: tuple[ContainerSpan, ...] | None = None,
-    page_breaks: Sequence[int] | None = None,
-) -> Segmentation:
-    if not text.strip():
-        return Segmentation((), (), False)
-    count = token_count or (lambda value: len(value.encode("utf-8")) + 2)
-    parents = structure if structure is not None else containers(text)
-    breaks = tuple(
-        sorted({point for point in (page_breaks or ()) if 0 < point < len(text)})
-    )
+    parents: tuple[ContainerSpan, ...],
+    breaks: tuple[int, ...],
+    count: Callable[[str], int],
+) -> tuple[list[tuple[int, int, str, int | None]], set[int]]:
+    """Paragraph blocks, and the boundaries that may merge semantically.
+
+    A page, container, or typed block boundary is fixed by structure; only
+    a passage/passage boundary inside one container and one page can be
+    decided by similarity. Shared with the benchmark that calibrates the
+    lexical cascade, so an experiment cannot drift from the shipping path.
+    """
     cuts = sorted(
         {
             0,
@@ -379,7 +381,7 @@ def segment(
         text, blocks, policy.min_alnum_chars, policy.target_tokens, count, breaks
     )
     candidates: set[int] = set()
-    if policy.semantic_enabled and encode:
+    if policy.semantic_enabled:
         for i, (left, right) in enumerate(zip(blocks, blocks[1:], strict=False), 1):
             # Page, container, and typed block boundaries cannot merge.
             if (
@@ -388,19 +390,107 @@ def segment(
                 and not _crosses(left[0], right[1], breaks)
             ):
                 candidates.add(i)
+    return blocks, candidates
+
+
+def _edge(
+    text: str,
+    block: tuple[int, int, str, int | None],
+    *,
+    last: bool,
+    policy: PassagePolicy,
+    count: Callable[[str], int],
+) -> str:
+    """The block's first or last search window: what a reader of the
+    boundary sees on each side of it."""
+    a, b, _, _ = block
+    value = text[a:b]
+    bounded = windows(value, policy.search_window_tokens, 0, token_count=count)
+    if not bounded:
+        return value
+    start, end = bounded[-1] if last else bounded[0]
+    return value[start:end]
+
+
+def segment(
+    text: str,
+    policy: PassagePolicy,
+    *,
+    encode: Callable[[list[str]], ArrayLike] | None = None,
+    screen: Callable[[list[str]], ArrayLike] | None = None,
+    token_count: Callable[[str], int] | None = None,
+    structure: tuple[ContainerSpan, ...] | None = None,
+    page_breaks: Sequence[int] | None = None,
+) -> Segmentation:
+    if not text.strip():
+        return Segmentation((), (), False)
+    count = token_count or (lambda value: len(value.encode("utf-8")) + 2)
+    parents = structure if structure is not None else containers(text)
+    breaks = tuple(
+        sorted({point for point in (page_breaks or ()) if 0 < point < len(text)})
+    )
+    blocks, candidates = _layout(text, policy, parents, breaks, count)
     similarities: dict[int, float] = {}
     vectors: dict[str, np.ndarray] = {}
 
     def edge(index: int, last: bool) -> str:
-        """The block's first or last search window: what a reader of the
-        boundary sees on each side of it."""
-        a, b, _, _ = blocks[index]
-        value = text[a:b]
-        bounded = windows(value, policy.search_window_tokens, 0, token_count=count)
-        if not bounded:
-            return value
-        start, end = bounded[-1] if last else bounded[0]
-        return value[start:end]
+        return _edge(text, blocks[index], last=last, policy=policy, count=count)
+
+    screen_vectors: dict[str, np.ndarray] = {}
+
+    def screen_score(i: int) -> float:
+        """Cosine from the small screen encoder. Its vectors are kept in a
+        separate cache: a 384-dim MiniLM vector cannot stand in for a
+        768-dim search vector."""
+        assert screen is not None
+        pair = (edge(i - 1, last=True), edge(i, last=False))
+        missing = [
+            value for value in dict.fromkeys(pair) if value not in screen_vectors
+        ]
+        if missing:
+            found = np.asarray(screen(missing), dtype=float)
+            if (
+                found.ndim != 2
+                or len(found) != len(missing)
+                or not np.isfinite(found).all()
+            ):
+                raise ValueError("invalid boundary screen vectors")
+            norms = np.linalg.norm(found, axis=1)
+            if (norms <= 0).any():
+                raise ValueError("empty boundary screen vectors")
+            screen_vectors.update(zip(missing, found / norms[:, None], strict=True))
+        return float(screen_vectors[pair[0]] @ screen_vectors[pair[1]])
+
+    def prefetch_screen() -> None:
+        """Encode every candidate boundary's edge windows in a few calls.
+
+        The screen model is small but a one-pair call still pays a fixed
+        dispatch cost, and DirectML made 1,200 such calls slower than the
+        full model it was meant to replace. Edge text depends only on the
+        blocks, not on merge state, so batching them is behavior-preserving.
+        """
+        assert screen is not None
+        texts = list(
+            dict.fromkeys(
+                value
+                for i in candidates
+                for value in (edge(i - 1, last=True), edge(i, last=False))
+                if value not in screen_vectors
+            )
+        )
+        for start in range(0, len(texts), PREFETCH_SCREEN):
+            missing = texts[start : start + PREFETCH_SCREEN]
+            found = np.asarray(screen(missing), dtype=float)
+            if (
+                found.ndim != 2
+                or len(found) != len(missing)
+                or not np.isfinite(found).all()
+            ):
+                raise ValueError("invalid boundary screen vectors")
+            norms = np.linalg.norm(found, axis=1)
+            if (norms <= 0).any():
+                raise ValueError("empty boundary screen vectors")
+            screen_vectors.update(zip(missing, found / norms[:, None], strict=True))
 
     def similarity(i: int) -> float:
         """Cosine of the windows on either side of boundary i, encoded only
@@ -408,7 +498,21 @@ def segment(
         large together, or cut by structure) never needs it. A block that
         merges with neither neighbor is then encoded once, as its own search
         window. Encoding every boundary up front sent a long document's
-        text through the encoder twice once the window cache filled."""
+        text through the encoder twice once the window cache filled.
+
+        The small screen runs first. A score above its (model-specific)
+        threshold means the two sides are clearly continuous, so the full
+        comparison is skipped; anything else still gets the full model. If
+        the optional screen cannot load, the full model decides every
+        boundary as before."""
+        nonlocal screen
+        if screen is not None:
+            try:
+                if screen_score(i) >= policy.boundary_screen_similarity:
+                    similarities[i] = 1.0
+                    return 1.0
+            except Exception:  # noqa: BLE001 - optional accelerator path
+                screen = None
         assert encode is not None
         pair = (edge(i - 1, last=True), edge(i, last=False))
         missing = list(dict.fromkeys(value for value in pair if value not in vectors))
@@ -452,9 +556,17 @@ def segment(
                 passages.append(PassageSpan(start, end, owner, kind, reason))
         return passages
 
+    if screen is not None and candidates and encode:
+        try:
+            prefetch_screen()
+        except Exception:  # noqa: BLE001 - optional accelerator path
+            # The full model still decides every boundary. Do not fail the
+            # source (or emit a warning) because an optional model is absent.
+            screen = None
+
     warning = None
     try:
-        passages = merged(similarity if candidates else None)
+        passages = merged(similarity if candidates and encode else None)
     except Exception as exc:
         # Decide every boundary the same way: by structure and size alone.
         warning = f"semantic boundaries unavailable: {type(exc).__name__}"

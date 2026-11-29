@@ -1,5 +1,5 @@
 [version]
-embeddings_config_version = "1"
+embeddings_config_version = "2"
 
 [model]
 # Self-hosted, in-process (sentence-transformers): course text never
@@ -60,3 +60,17 @@ encoder_device = "auto"
 # On a laptop with two GPUs: "high_performance" (the discrete one) or
 # "minimum_power" (the integrated one, which drains the battery less).
 gpu_preference = "high_performance"
+
+[boundary]
+# Indexing compares each paragraph boundary by embedding a window on each
+# side. A small, mean-pooled MiniLM decides the obvious continuations: at
+# this model's cosine scale, a pair above boundary_screen_similarity
+# (configs/passages.toml) is continuous enough that the full granite
+# comparison would only agree. Everything below that is still compared
+# with the full model, so the screen can save time but never invent a
+# split. The 22M-parameter model is ~12x faster per boundary text on the
+# supplied probability textbook (0.008 s vs 0.096 s).
+boundary_enabled = true
+boundary_model = "Xenova/all-MiniLM-L6-v2"
+boundary_dimension = 384
+boundary_batch_size = 8

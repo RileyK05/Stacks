@@ -20,7 +20,7 @@ OFFICE_PROMPTS = frozenset(
     f"office_{action}" for action in ("explain", "find", "quiz", "summarize")
 )
 KNOWN_PROMPTS = (
-    {"tutor_answer", "ocr", "conversation_summary", "learning_research"}
+    {"tutor_answer", "ocr", "ocr_pages", "conversation_summary", "learning_research"}
     | WORKSPACE_PROMPTS
     | OFFICE_PROMPTS
     | {
@@ -30,6 +30,7 @@ KNOWN_PROMPTS = (
         "tutor_answer_quotes",
         "artifact_edit",
         "learning_adaptation",
+        "misconception_label",
         "workspace_quiz_count",
         "workspace_quiz_remaining",
         "companion_work",

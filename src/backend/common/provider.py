@@ -79,6 +79,50 @@ ANTHROPIC = "anthropic"
 _ANTHROPIC_FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
 
+class _LocalRunnerGate:
+    """One bundled llama-server call at a time, with foreground priority.
+
+    An interactive request may wait for the current call to finish, but a
+    background request never starts while an interactive one is waiting.
+    Nested local calls in the same thread pass through so a repair or
+    fallback cannot deadlock itself."""
+
+    def __init__(self) -> None:
+        self._condition = threading.Condition()
+        self._active = 0
+        self._interactive_waiting = 0
+        self._local = threading.local()
+
+    @contextlib.contextmanager
+    def turn(self, interactive: bool) -> Iterator[None]:
+        if getattr(self._local, "held", False):
+            yield
+            return
+        with self._condition:
+            if interactive:
+                self._interactive_waiting += 1
+                try:
+                    while self._active:
+                        self._condition.wait()
+                finally:
+                    self._interactive_waiting -= 1
+            else:
+                while self._active or self._interactive_waiting:
+                    self._condition.wait()
+            self._active += 1
+            self._local.held = True
+        try:
+            yield
+        finally:
+            self._local.held = False
+            with self._condition:
+                self._active -= 1
+                self._condition.notify_all()
+
+
+_LOCAL_RUNNER = _LocalRunnerGate()
+
+
 @dataclass(frozen=True)
 class GenerationResult:
     text: str
@@ -254,21 +298,33 @@ def _generate(
             message = "no model provider configured — choose one in Settings"
         raise ProviderUnavailableError(message)
     pinned = bigger or choice is not None
-    if endpoint.name == "local":
-        _ensure_local_runtime(endpoint.model)
+    interactive = providers.task_class(task) is not providers.TaskClass.BACKGROUND
     fell_back = key in operation.local_fallbacks
     try:
         if not endpoint.is_local:
             usage_repo.check_cloud_budget()
-        raw_text, input_tokens, output_tokens, usage_reported = _complete_call(
-            task,
-            endpoint,
-            prompt,
-            course_id=course_id,
-            images=images,
-            response_schema=response_schema,
-            operation=operation,
-        )
+        if endpoint.name == "local":
+            with _LOCAL_RUNNER.turn(interactive):
+                _ensure_local_runtime(endpoint.model)
+                raw_text, input_tokens, output_tokens, usage_reported = _complete_call(
+                    task,
+                    endpoint,
+                    prompt,
+                    course_id=course_id,
+                    images=images,
+                    response_schema=response_schema,
+                    operation=operation,
+                )
+        else:
+            raw_text, input_tokens, output_tokens, usage_reported = _complete_call(
+                task,
+                endpoint,
+                prompt,
+                course_id=course_id,
+                images=images,
+                response_schema=response_schema,
+                operation=operation,
+            )
     except ProviderRateLimitedError as limited:
         # The user asked for the bigger model on purpose: quietly answering
         # with the small one instead would defeat the button.
@@ -284,16 +340,17 @@ def _generate(
             task,
         )
         try:
-            _ensure_local_runtime(local.model)
-            raw_text, input_tokens, output_tokens, usage_reported = _complete_call(
-                task,
-                local,
-                prompt,
-                course_id=course_id,
-                images=images,
-                response_schema=response_schema,
-                operation=operation,
-            )
+            with _LOCAL_RUNNER.turn(interactive):
+                _ensure_local_runtime(local.model)
+                raw_text, input_tokens, output_tokens, usage_reported = _complete_call(
+                    task,
+                    local,
+                    prompt,
+                    course_id=course_id,
+                    images=images,
+                    response_schema=response_schema,
+                    operation=operation,
+                )
         except ProviderUnavailableError as err:
             # The rate limit is what the student needs to hear about, not
             # that a fallback they never set up could not start.
@@ -1201,6 +1258,10 @@ class _EmbedBackend:
 
 
 _EMBEDDING_BACKEND: _EmbedBackend | None = None
+# The small boundary-screen encoder (indexing only). Kept separate from the
+# search embedder: it has its own model, dimension and pooling, and is
+# never used for the vectors stored beside a chunk.
+_BOUNDARY_BACKEND: _EmbedBackend | None = None
 _MODEL_LOAD_LOCK = threading.RLock()
 # Encoder calls in flight, and when the last one finished. The idle
 # release (release_idle_encoders) frees the models only when neither
@@ -1229,13 +1290,18 @@ def release_idle_encoders(idle_seconds: float) -> bool:
     keeps its peak working buffers in an arena until the session is
     dropped), and the next search or upload loads them again in a few
     seconds. Returns whether anything was freed."""
-    global _EMBEDDING_BACKEND, _RERANKER, _RERANKER_NAME
+    global _EMBEDDING_BACKEND, _RERANKER, _RERANKER_NAME, _BOUNDARY_BACKEND
     with _MODEL_LOAD_LOCK:
-        loaded = _EMBEDDING_BACKEND is not None or _RERANKER is not None
+        loaded = (
+            _EMBEDDING_BACKEND is not None
+            or _RERANKER is not None
+            or _BOUNDARY_BACKEND is not None
+        )
         idle = time.monotonic() - _ENCODERS_LAST_USED
         if not loaded or _ENCODERS_IN_USE or idle < idle_seconds:
             return False
         _EMBEDDING_BACKEND = None
+        _BOUNDARY_BACKEND = None
         _RERANKER, _RERANKER_NAME = None, None
     logger.info("released the search encoders after %.0f idle seconds", idle)
     return True
@@ -1293,6 +1359,63 @@ def _load_embedding_backend_locked(*, installed_only: bool = False) -> _EmbedBac
     return _EMBEDDING_BACKEND
 
 
+def _load_boundary_backend_locked() -> _EmbedBackend:
+    """The indexing-only screen encoder, loaded on first use. A missing or
+    failed model is not fatal: segmentation falls back to the full
+    comparison."""
+    global _BOUNDARY_BACKEND, _ENCODERS_LAST_USED
+    if _BOUNDARY_BACKEND is not None:
+        return _BOUNDARY_BACKEND
+    _ENCODERS_LAST_USED = time.monotonic()
+    from src.backend.common.encoders import BOUNDARY_SPECS, OnnxEmbedder
+
+    policy = load_embedding_policy()
+    spec = BOUNDARY_SPECS.get(policy.boundary_model)
+    if spec is None:
+        raise ProviderUnavailableError(
+            f"no ONNX build registered for boundary model {policy.boundary_model}"
+        )
+    try:
+        model = OnnxEmbedder(spec, max_length=512, pooling="mean")
+    except Exception as err:
+        raise ProviderUnavailableError(
+            f"boundary embedding model unavailable: {err}"
+        ) from err
+    dimension = model.get_embedding_dimension()
+    if dimension != policy.boundary_dimension:
+        raise EmbeddingDimensionError(
+            f"configured boundary dimension {policy.boundary_dimension} != "
+            f"model's actual {dimension} for {policy.boundary_model}"
+        )
+    _BOUNDARY_BACKEND = _EmbedBackend(model=model, policy=policy)
+    _ENCODERS_LAST_USED = time.monotonic()
+    return _BOUNDARY_BACKEND
+
+
+def embed_boundary_texts(texts: Sequence[str]) -> np.ndarray:
+    """Vectors for the indexing boundary screen, normalized. Raises
+    ProviderUnavailableError when the optional model cannot load, so the
+    caller can keep using the full model instead."""
+    if not texts:
+        return np.empty((0, 0), dtype=np.float32)
+    with _encoder_in_use():
+        with _MODEL_LOAD_LOCK:
+            backend = _load_boundary_backend_locked()
+        values = backend.model.encode(
+            list(texts),
+            batch_size=backend.policy.boundary_batch_size,
+            normalize_embeddings=True,
+            show_progress_bar=False,
+        )
+    vectors = np.asarray(values, dtype=np.float32)
+    if vectors.shape != (len(texts), backend.policy.boundary_dimension):
+        raise EmbeddingDimensionError(
+            f"boundary model returned shape {vectors.shape}, expected "
+            f"({len(texts)}, {backend.policy.boundary_dimension})"
+        )
+    return vectors
+
+
 def prepare_search_encoder() -> None:
     """Load an installed encoder while the student opens a searchable chat."""
     if _EMBEDDING_BACKEND is not None or not _MODEL_LOAD_LOCK.acquire(blocking=False):
@@ -1310,21 +1433,27 @@ def loaded_placements() -> dict[str, Any]:
     None for one that is not loaded (never loaded, or freed after idle)."""
     with _MODEL_LOAD_LOCK:
         embedder = _EMBEDDING_BACKEND.model if _EMBEDDING_BACKEND else None
+        boundary = _BOUNDARY_BACKEND.model if _BOUNDARY_BACKEND else None
         reranker = _RERANKER
     from src.backend.common.accelerators import CPU_PLACEMENT
 
     return {
         role: (getattr(model, "placement", CPU_PLACEMENT) if model else None)
-        for role, model in (("search", embedder), ("rerank", reranker))
+        for role, model in (
+            ("search", embedder),
+            ("boundary", boundary),
+            ("rerank", reranker),
+        )
     }
 
 
 def reset_embedding_backend() -> None:
     """Test/process hook: drop the cached model so a config change (or a
     fake in tests) takes effect on the next embed call."""
-    global _EMBEDDING_BACKEND
+    global _EMBEDDING_BACKEND, _BOUNDARY_BACKEND
     with _MODEL_LOAD_LOCK:
         _EMBEDDING_BACKEND = None
+        _BOUNDARY_BACKEND = None
 
 
 def embedding_token_count(text: str) -> int:

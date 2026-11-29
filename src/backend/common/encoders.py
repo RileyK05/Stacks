@@ -367,11 +367,19 @@ def _feeds(session: Any, encodings: list[Any]) -> dict[str, np.ndarray]:
 
 
 class OnnxEmbedder:
-    """Sentence embeddings: transformer → CLS token → L2-normalize."""
+    """Sentence embeddings: transformer → CLS or mean pooling → L2-normalize."""
 
     def __init__(
-        self, spec: EncoderSpec, *, max_length: int = 8192, root: Path | None = None
+        self,
+        spec: EncoderSpec,
+        *,
+        max_length: int = 8192,
+        root: Path | None = None,
+        pooling: str = "cls",
     ) -> None:
+        if pooling not in {"cls", "mean"}:
+            raise ValueError(f"unknown pooling: {pooling}")
+        self._pooling = pooling
         root = root if root is not None else ensure_files(spec)
         self._tokenizer = _tokenizer(root, spec, max_length)
         padding = self._tokenizer.padding
@@ -396,11 +404,22 @@ class OnnxEmbedder:
     def _count_tokens(self, text: str) -> int:
         return len(self._count_tokenizer.encode(text).ids)
 
+    def _pool(self, rows: np.ndarray, encodings: list[Any]) -> np.ndarray:
+        if getattr(self, "_pooling", "cls") == "mean":
+            mask = np.asarray(
+                [encoding.attention_mask for encoding in encodings], dtype=np.float32
+            )[:, :, None]
+            values = (rows * mask).sum(axis=1) / np.maximum(mask.sum(axis=1), 1)
+        else:
+            values = rows[:, 0, :]
+        return np.asarray(values, dtype=np.float32)
+
     def _probe(self, session: Any) -> np.ndarray:
         texts = list(_PROBE_TEXTS)
-        rows = _probe_run(session, self._tokenizer.encode_batch(texts), self._padding)
-        cls = rows[:, 0, :]
-        return np.asarray(cls / np.linalg.norm(cls, axis=1, keepdims=True))
+        encodings = self._tokenizer.encode_batch(texts)
+        rows = _probe_run(session, encodings, self._padding)
+        values = self._pool(rows, encodings)
+        return np.asarray(values / np.linalg.norm(values, axis=1, keepdims=True))
 
     def _fall_back(self, err: Exception) -> None:
         with _SWAP_LOCK:
@@ -476,7 +495,7 @@ class OnnxEmbedder:
                 encodings = self._tokenizer.encode_batch(
                     [group[index] for index in indices]
                 )
-                vectors = self._run_batch(encodings)[:, 0, :].astype(np.float32)
+                vectors = self._pool(self._run_batch(encodings), encodings)
                 if normalize_embeddings:
                     norms = np.linalg.norm(vectors, axis=1, keepdims=True)
                     vectors /= np.maximum(norms, np.float32(1e-12))
@@ -568,6 +587,25 @@ GRANITE_EMBEDDING_R2 = EncoderSpec(
     source_repo="ibm-granite/granite-embedding-english-r2",
 )
 
+# A small encoder used only to screen paragraph boundaries during indexing.
+# It is far cheaper than granite-r2 (a 22M-parameter BERT against a 149M
+# embedding model), and a high cosine on its mean-pooled vectors means the
+# two sides are so clearly continuous that the full comparison can be
+# skipped. A boundary below that bar still gets the full model, so the
+# screen can save work but cannot split passages on its own.
+MINILM_L6 = EncoderSpec(
+    repo="Xenova/all-MiniLM-L6-v2",
+    revision="751bff37182d3f1213fa05d7196b954e230abad9",
+    model=RemoteFile(
+        "onnx/model.onnx",
+        "759c3cd2b7fe7e93933ad23c4c9181b7396442a2ed746ec7c1d46192c469c46e",
+        90387606,
+    ),
+    tokenizer=RemoteFile("tokenizer.json"),
+    extra=(RemoteFile("special_tokens_map.json"),),
+    source_repo="sentence-transformers/all-MiniLM-L6-v2",
+)
+
 MS_MARCO_MINILM_L6 = EncoderSpec(
     repo="cross-encoder/ms-marco-MiniLM-L6-v2",
     revision="233902d25c440f23af6f7d6e94d2946bac0bee0a",
@@ -582,4 +620,5 @@ MS_MARCO_MINILM_L6 = EncoderSpec(
 
 # Model names as configured (configs/*.toml) → their ONNX builds.
 EMBEDDING_SPECS = {"ibm-granite/granite-embedding-english-r2": GRANITE_EMBEDDING_R2}
+BOUNDARY_SPECS = {"Xenova/all-MiniLM-L6-v2": MINILM_L6}
 RERANKER_SPECS = {"cross-encoder/ms-marco-MiniLM-L6-v2": MS_MARCO_MINILM_L6}

@@ -1,10 +1,17 @@
-version = "4"
+version = "5"
 semantic_enabled = true
 target_tokens = 512
 # A block shorter than this, and not already a sentence, is merged into a
 # neighbor. Empty headings and running-head fragments were being embedded.
 min_alnum_chars = 40
 boundary_similarity = 0.78
+# A small screen model settles obvious continuations first; only a
+# boundary below this score gets the full 512-token comparison. The scale
+# is MiniLM's, not Granite's. Calibrated on the whole probability book:
+# 0.45 is above the highest score (0.4497) of any boundary Granite split,
+# so no decision changes, while about half of the merge candidates skip
+# the full comparison.
+boundary_screen_similarity = 0.45
 search_window_tokens = 512
 retrieved_passage_tokens = 2048
 generation_material_tokens = 6144

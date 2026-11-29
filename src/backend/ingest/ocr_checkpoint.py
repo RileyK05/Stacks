@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from uuid import UUID
 
@@ -17,6 +18,11 @@ class OcrCheckpoint:
     source_id: UUID
     key: str
     endpoint: ResolvedProvider = field(repr=False)
+    # Prompt identities a page may already have been read under. The OCR
+    # prompt gained a unique page marker (v2); pages saved under v1 remain
+    # good transcriptions, so a reindex loads them instead of paying for
+    # the same images again.
+    legacy_keys: tuple[str, ...] = ()
 
     @classmethod
     def create(
@@ -27,31 +33,47 @@ class OcrCheckpoint:
         endpoint: ResolvedProvider,
         scale: float,
         max_pixels: int,
+        *,
+        legacy_prompts: Sequence[str] = (),
     ) -> OcrCheckpoint:
-        identity = json.dumps(
-            [
-                "pdfium-png-v1",
-                file_hash,
-                prompt,
-                scale,
-                max_pixels,
-                endpoint.name,
-                endpoint.base_url,
-                endpoint.model,
-            ]
+        def identity(value: str) -> str:
+            return hashlib.sha256(
+                json.dumps(
+                    [
+                        "pdfium-png-v1",
+                        file_hash,
+                        value,
+                        scale,
+                        max_pixels,
+                        endpoint.name,
+                        endpoint.base_url,
+                        endpoint.model,
+                    ]
+                ).encode()
+            ).hexdigest()
+
+        current = identity(prompt)
+        legacy = tuple(
+            key
+            for key in dict.fromkeys(identity(item) for item in legacy_prompts)
+            if key != current
         )
-        return cls(source_id, hashlib.sha256(identity.encode()).hexdigest(), endpoint)
+        return cls(source_id, current, endpoint, legacy)
 
     def load(self, conn: Connection, indexes: list[int]) -> dict[int, str]:
+        """Newest prompt identity first; an older transcription is reused
+        only for pages the new one has not produced yet."""
         requested = set(indexes)
-        return {
-            row["page_index"]: row["text"]
-            for row in conn.execute(
+        recognized: dict[int, str] = {}
+        for checkpoint_key in (self.key, *self.legacy_keys):
+            rows = conn.execute(
                 get("ocr_checkpoints", "load_pages"),
-                {"source_id": self.source_id, "checkpoint_key": self.key},
+                {"source_id": self.source_id, "checkpoint_key": checkpoint_key},
             )
-            if row["page_index"] in requested
-        }
+            for row in rows:
+                if row["page_index"] in requested:
+                    recognized.setdefault(row["page_index"], row["text"])
+        return recognized
 
     def save(self, conn: Connection, pages: dict[int, str]) -> None:
         records = [

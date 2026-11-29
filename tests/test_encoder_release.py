@@ -96,3 +96,15 @@ def test_a_failed_call_still_ends_its_use(monkeypatch: pytest.MonkeyPatch) -> No
 
 def test_the_idle_window_is_configured() -> None:
     assert load_embedding_policy().release_after_idle_seconds == 300
+
+
+def test_the_boundary_section_does_not_replace_the_search_model() -> None:
+    """The boundary screen has its own model and dimension in the same
+    config file; merging that section must not overwrite the search
+    embedder's identity."""
+    policy = load_embedding_policy()
+    assert policy.model == "ibm-granite/granite-embedding-english-r2"
+    assert policy.dimension == 768
+    assert policy.boundary_model == "Xenova/all-MiniLM-L6-v2"
+    assert policy.boundary_dimension == 384
+    assert policy.boundary_enabled is True

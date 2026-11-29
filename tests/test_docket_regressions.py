@@ -21,7 +21,11 @@ from src.backend.common.db import connection
 from src.backend.common.schemas.base import SourceType
 from src.backend.ingest import runs, worker
 from src.backend.ingest.extract import read_decoded
-from src.backend.ingest.ocr_pages import OCR_PAGE_BOUNDARY, split_ocr_pages
+from src.backend.ingest.ocr_pages import (
+    OCR_PAGE_BOUNDARY,
+    OCR_PAGE_MARKER,
+    split_ocr_pages,
+)
 from src.backend.office_reader import package
 from src.backend.office_reader.merge import merge_reads
 from src.backend.office_reader.models import DocumentRead, TextUnit
@@ -110,6 +114,27 @@ def test_ocr_accepts_blank_pages_between_separators() -> None:
 
 def test_ocr_blank_marker_becomes_empty_text() -> None:
     assert split_ocr_pages("A\n---\n[blank]\n---\nC", 3) == ["A", "", "C"]
+
+
+def test_ocr_v2_marker_is_not_confused_by_a_markdown_rule() -> None:
+    text = (
+        "First page before the rule.\n\n---\n\nAfter the rule on the same page."
+        f"\n{OCR_PAGE_MARKER}\n"
+        "Second page."
+    )
+    assert split_ocr_pages(text, 2) == [
+        "First page before the rule.\n\n---\n\nAfter the rule on the same page.",
+        "Second page.",
+    ]
+
+
+def test_ocr_v2_marker_accepts_line_endings_and_blank_pages() -> None:
+    text = f"first\r\n\r\n{OCR_PAGE_MARKER}\r\n\r\n[blank]\r\n{OCR_PAGE_MARKER}\r\nlast"
+    assert split_ocr_pages(text, 3) == ["first", "", "last"]
+    assert split_ocr_pages(f"{OCR_PAGE_MARKER}\nA\n{OCR_PAGE_MARKER}\nB", 2) == [
+        "A",
+        "B",
+    ]
 
 
 def _upload(course_id, body: bytes):

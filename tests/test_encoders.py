@@ -38,6 +38,16 @@ def test_embedding_batches_group_by_length_and_restore_original_order(monkeypatc
     assert model.encode([]).shape == (0, 0)
 
 
+def test_mean_pooling_ignores_padding_tokens() -> None:
+    from types import SimpleNamespace
+
+    model = encoders.OnnxEmbedder.__new__(encoders.OnnxEmbedder)
+    model._pooling = "mean"
+    rows = np.asarray([[[1.0, 0.0], [3.0, 4.0], [100.0, 100.0]]])
+    encodings = [SimpleNamespace(attention_mask=[1, 1, 0])]
+    np.testing.assert_allclose(model._pool(rows, encodings), [[2.0, 2.0]])
+
+
 def test_embedding_deadline_terminates_only_the_timed_out_run(monkeypatch):
     class Session:
         def run(self, outputs, feeds, options):

@@ -84,6 +84,48 @@ def test_semantic_change_splits_short_unrelated_paragraphs() -> None:
     assert result.passages[1].boundary == "semantic"
 
 
+def test_screen_merges_an_obvious_continuation_without_the_full_model() -> None:
+    text = "Limits describe nearby behavior.\n\nA grape boycott is collective activism."
+
+    def screen(values):
+        return [[1.0, 0.0] for _ in values]
+
+    def encode(values):
+        pytest.fail("a screened boundary must not reach the full encoder")
+
+    policy = load_policy().model_copy(update={"boundary_screen_similarity": 0.37})
+    result = segment(text, policy, encode=encode, screen=screen, token_count=len)
+    assert len(result.passages) == 1 and result.semantic_used
+
+
+def test_screen_below_its_threshold_still_asks_the_full_model() -> None:
+    text = "Limits describe nearby behavior.\n\nA grape boycott is collective activism."
+
+    def screen(values):
+        return [[1.0, 0.0] if "Limits" in value else [0.0, 1.0] for value in values]
+
+    def encode(values):
+        return [[1.0, 0.0] if "Limits" in value else [0.0, 1.0] for value in values]
+
+    result = segment(text, load_policy(), encode=encode, screen=screen, token_count=len)
+    assert len(result.passages) == 2
+    assert result.passages[1].boundary == "semantic"
+
+
+def test_screen_failure_falls_back_to_the_full_model() -> None:
+    text = "Limits describe nearby behavior.\n\nA grape boycott is collective activism."
+
+    def screen(values):
+        raise RuntimeError("screen unavailable")
+
+    def encode(values):
+        return [[1.0, 0.0] if "Limits" in value else [0.0, 1.0] for value in values]
+
+    result = segment(text, load_policy(), encode=encode, screen=screen, token_count=len)
+    assert len(result.passages) == 2
+    assert result.warning is None and result.semantic_used
+
+
 def test_boundary_failure_preserves_all_source_text() -> None:
     text = "An introduction.\n\nThis assumes independence.\n\nThen apply the argument."
 

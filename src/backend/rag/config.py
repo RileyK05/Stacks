@@ -13,6 +13,14 @@ class PassagePolicy(BaseModel):
     target_tokens: int = Field(ge=32)
     min_alnum_chars: int = Field(default=40, ge=0)
     boundary_similarity: float = Field(ge=-1, le=1)
+    # The small screen encoder's cosine scale: above this, a boundary is
+    # merged without running the full embedding comparison. Calibrated on
+    # the probability textbook: 0.37 looked safe on a 200-page slice but
+    # merged three boundaries the full model split on the whole book; the
+    # highest split score was 0.4497, so 0.45 keeps every decision and
+    # still skips about half of the merge candidates. Set to 1.0 (or
+    # disable the boundary model) to always compare.
+    boundary_screen_similarity: float = Field(default=0.45, ge=-1, le=1)
     search_window_tokens: int = Field(ge=32)
     retrieved_passage_tokens: int = Field(ge=32)
     generation_material_tokens: int = Field(ge=32)

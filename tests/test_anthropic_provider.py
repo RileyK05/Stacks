@@ -95,7 +95,9 @@ def _status_error(cls: type[anthropic.APIStatusError], code: int) -> Exception:
 def test_request_sends_no_sampling_and_no_unrequested_options() -> None:
     """A model without a profile gets the API's own defaults: Stacks does
     not choose effort or fallbacks for the user's model."""
-    request = provider.anthropic_request("tutor_answer", _claude(), "hi")
+    request = provider.anthropic_request(
+        "tutor_answer", _claude(model="claude-unprofiled-test"), "hi"
+    )
     assert "temperature" not in request
     assert "output_config" not in request
     assert "fallbacks" not in request and "betas" not in request

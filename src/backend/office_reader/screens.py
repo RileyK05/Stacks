@@ -19,7 +19,7 @@ from uuid import UUID
 
 from src.backend.common import provider
 from src.backend.common.prompt_registry import load_prompt
-from src.backend.ingest.ocr_pages import split_ocr_pages
+from src.backend.ingest.ocr_pages import OCR_PROMPT, split_ocr_pages
 from src.backend.office_reader.models import OCR, DocumentRead, TextUnit
 
 _MAX_IMAGES = 40
@@ -50,7 +50,7 @@ def read_screens(
     try:
         result = provider.generate(
             "ocr",
-            load_prompt("ocr"),
+            load_prompt(OCR_PROMPT),
             course_id=course_id,
             images=list(images),
         )

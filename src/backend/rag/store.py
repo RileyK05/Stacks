@@ -113,10 +113,19 @@ def prepare(
             boundary_vectors.update(vectors)
         return np.asarray([vectors[text] for text in texts])
 
+    screen = None
+    if load_embedding_policy().boundary_enabled:
+
+        def screen_encoder(values: list[str]) -> np.ndarray:
+            return provider.embed_boundary_texts(values)
+
+        screen = screen_encoder
+
     segmentation = segment(
         text,
         policy,
         encode=encode_boundaries,
+        screen=screen,
         token_count=count,
         structure=structure,
         page_breaks=tuple(

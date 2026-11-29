@@ -38,6 +38,15 @@ class EmbeddingPolicy(BaseModel):
     encoder_device: Literal["auto", "gpu", "cpu"] = "auto"
     # Which GPU DirectML picks on a laptop with two.
     gpu_preference: Literal["high_performance", "minimum_power"] = "high_performance"
+    # A small encoder that screens paragraph boundaries during indexing.
+    # Its high-confidence merges skip the full embedding comparison; every
+    # other boundary still runs through `model` above for the final
+    # decision and the search windows. Disabling it falls back to the full
+    # comparison everywhere.
+    boundary_enabled: bool = True
+    boundary_model: str = "Xenova/all-MiniLM-L6-v2"
+    boundary_dimension: int = Field(default=384, ge=1)
+    boundary_batch_size: int = Field(default=8, ge=1)
 
 
 def load_embedding_policy(
@@ -53,5 +62,6 @@ def load_embedding_policy(
             **raw.get("memory", {}),
             **raw.get("cpu", {}),
             **raw.get("device", {}),
+            **raw.get("boundary", {}),
         }
     )
