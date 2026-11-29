@@ -449,7 +449,9 @@ def test_a_resolved_author_skips_the_relevance_gate(
         layers=frozenset({"keyword"}),
         rank=1.0,
     )
-    policy = load_rerank_policy().model_copy(update={"relevance_floor": -7.0})
+    policy = load_rerank_policy().model_copy(
+        update={"mode": "top_k", "relevance_floor": -7.0}
+    )
     question = "Make flashcards about the Ortiz reading"
     with pytest.raises(rerank.NothingAboveFloorError):
         select_for_generation(question, (candidate,), policy, require_relevance=True)

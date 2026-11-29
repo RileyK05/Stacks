@@ -28,7 +28,7 @@ TEXTS = (
 
 
 def _policy(**overrides: object) -> RerankPolicy:
-    return load_rerank_policy().model_copy(update=overrides)
+    return load_rerank_policy().model_copy(update={"mode": "top_k", **overrides})
 
 
 def test_best_chunk_first_and_prompt_trimmed() -> None:

@@ -48,7 +48,7 @@ rows cannot be retrospectively verified without independent provider evidence.
 and rules for missing/late provider usage (added cost/queuing). Do not describe the
 present soft stop as a strict spending cap.
 
-## B-15 — Retrieval cutoff: top-k vs score floor
+## B-15 - Retrieval cutoff: top-k vs score floor (resolved 2026-11-28)
 
 Retrieval now merges every seam through one step and can rerank in two modes
 (`[rerank] mode` in `configs/retrieval.toml`). `top_k` (the shipped default)
@@ -67,6 +67,11 @@ floor to be calibrated on the user's own course with
 `scripts/calibrate_rerank.py` and the answer-level tester before the default
 changes. Until then `score` is opt-in and `top_k` stays the fallback.
 
-**Recommendation:** adopt `score` after calibration if it beats `top_k` on
-precision and `empty_correct` without losing recall on the label cases; record
-the two runs' numbers here when the default flips.
+**Decision:** `score` now ships by default, with `min_score = -8.07` and
+`max_drop = 0.5`. Calibration used a real POLS 347 course (six indexed
+sources, 682 chunks) and 13 hand-labelled cases: 10 grounded questions and
+three probes the material cannot answer. On the same cases, `score` beat
+`top_k` on precision (0.06 vs 0.02), MRR (0.63 vs 0.53) and mean source share
+(0.91 vs 0.68), with recall unchanged at 1.00 and empty-probe accuracy 1.00.
+The numbers are recorded in `configs/retrieval.toml`; re-run
+`scripts/calibrate_rerank.py` if the course material or reranker changes.
