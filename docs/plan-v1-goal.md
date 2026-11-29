@@ -213,9 +213,14 @@ Tasks:
    - a device id.
    Existing data must survive. Write a test that migrates a populated
    pre-036 database and checks row counts and contents.
-3. Repositories and query blocks take an `Actor` and filter by `owner_id`.
-   No unscoped query API remains for synced tables. Another owner's row reads
-   as not found (404 at the API), never 403.
+3. Ownership as in security rule 5 (plan-dual-edition.md):
+   - an async request dependency binds the edition's `Actor` for the
+     request;
+   - each connection exposes it to SQL as `current_owner()`;
+   - aggregate roots (course, assistant thread, note) are fetched only
+     through owner-checked lookups (`require_course` and friends);
+   - every cross-root query filters `owner_id = current_owner()`.
+   Another owner's row reads as not found (404 at the API), never 403.
 4. Hard deletes on synced tables write a tombstone. Course trash semantics
    are unchanged.
 5. A **cross-tenant suite**: two owners in one SQLite test database. Owner B

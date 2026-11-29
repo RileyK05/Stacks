@@ -102,15 +102,26 @@ works offline.
   OS keyring. An unlinked install has a local owner UUID. On first link it
   becomes the new account's id, or gets rewritten to an existing account's.
 
-Data classes (first pass; confirm per table in phase 2):
+Data classes (confirmed table by table in phase 2, 2026-11-29, against all
+47 tables of the schema at migration 035):
 
-| Class | Tables (current names) | Sync rule |
+| Class | Tables | Sync rule |
 |---|---|---|
-| **Authored state** | courses, sources (metadata), artifacts + versions, conversations, messages, assistant_threads/messages/notes/course_chats, work_sessions/turns/documents, flashcard_reviews, learning_observations/misconceptions/teaching_events/experiments, practice_*, probe_sessions, assessments, course_memories, core_method_observations, source_weeks, citation_snapshots | always sync |
-| **Expensive derived, write-once** | chunks (text), chunk_locators, locators, passage_containers, passage_windows, source_indexes, ocr_checkpoints; chunk_embeddings if DE-02 picks one model | sync once per source version; never edited, so no conflicts; avoids paying for OCR/extraction twice |
-| **Cheap or edition-specific derived** | FTS index, answer_cache, retrieval_traces, graph_edges, usage cache; chunk_embeddings if the models differ | never synced; each side rebuilds |
-| **Device-local** | app_settings, ingestion_runs/stage_runs/history, pending_ingestion, local usage_ledger, keys, Office/browser/runtime state | never leaves the device |
+| **Authored state** | courses, sources (metadata), artifacts, artifact_versions, conversations, messages, **retrieval_traces**, citation_snapshots, assistant_threads, assistant_messages, assistant_notes, assistant_course_chats, work_sessions, work_turns, work_documents, flashcard_reviews, learning_observations, learning_misconceptions, learning_teaching_events, learning_experiments, practice_suites, practice_runs, practice_assessments, practice_feedback, practice_help, probe_sessions, assessments, course_memories, core_method_observations, source_weeks | always sync |
+| **Expensive derived, write-once** | chunks, chunk_locators, locators, passage_containers, passage_windows, chunk_embeddings (one embedding model across editions, DE-02), source_indexes, ocr_checkpoints | sync once per source version; never edited, so no conflicts; avoids paying for OCR/extraction twice |
+| **Cheap derived, rebuilt** | answer_cache, graph_edges, the FTS5 index | never synced; each side rebuilds |
+| **Device-local** | app_settings, schema_migrations, ingestion_runs, ingestion_stage_runs, ingestion_history, pending_ingestion, usage_ledger (the desktop's own ledger; the server keeps the cost ledger), keys, Office/browser/runtime state | never leaves the device |
 | **External mirror** | canvas_courses, canvas_items | desktop writes, cloud reads |
+
+Correction from the first pass: **retrieval_traces is authored state**, not
+rebuilt. `messages.trace_id` references it and a saved answer's citations
+are read from its `retrieved_chunk_ids`, so a chat synced without its
+traces would lose its sources on the other device.
+
+Every table except `app_settings` and `schema_migrations` carries an
+`owner_id` (device-local and rebuilt tables included, so row-level security
+covers them on web). Only the authored, write-once and mirror classes feed
+the change log and tombstones.
 
 Raw files are stored once per content hash in object storage.
 
@@ -233,9 +244,21 @@ the phase that adds it.
    `contents: read` by default (already true). *Phase 0.*
 
 **Web runtime**
-5. **Tenant isolation, two layers:** repositories take an `Actor` (no unscoped
-   query API), plus Postgres row-level security as a backstop. A cross-tenant
-   suite signs in as B and tries every endpoint with A's ids. *Phases 2–3.*
+5. **Tenant isolation, two layers.** *Application:* the request's `Actor`
+   is bound for the whole request, and each connection exposes it to SQL as
+   `current_owner()`. Every route resolves its aggregate root (course,
+   assistant thread, note) through an owner-checked lookup before touching
+   children, and every query that spans roots (course lists, trash, search,
+   overview, deadlines, study queue, threads, notes, memories) filters by
+   `owner_id = current_owner()`. New rows get their owner from the same
+   function, so no insert can omit it. *Database:* Postgres row-level
+   security with `FORCE`, keyed on the same `current_owner()`. A
+   cross-tenant suite generated from the app's route list signs in as B and
+   calls every route with A's ids. *Phases 2–3.* (Decided 2026-11-29 in
+   place of "repositories take an Actor": threading an `Actor` parameter
+   through about 165 routes' call chains would add a parameter no layer
+   checks, while root checks plus a generated route-by-route test plus RLS
+   enforce the same guarantee at the points that can actually be bypassed.)
 6. Another owner's resource returns 404, never 403. *Phase 2.*
 7. **Auth:** bcrypt, login throttling, email verification, short-lived access
    + rotating refresh tokens, revocation on password change. Web uses
