@@ -106,7 +106,7 @@ SELECT assessment.assessment_id, assessment.course_id, course.name AS course_nam
        assessment.evidence, assessment.created_at, assessment.updated_at
 FROM assessments AS assessment
 JOIN courses AS course ON course.course_id = assessment.course_id
-WHERE course.deleted_at IS NULL
+WHERE course.deleted_at IS NULL AND course.owner_id = current_owner()
   AND assessment.status = 'open'
   AND assessment.due_date BETWEEN :start AND :end
 ORDER BY assessment.due_date, assessment.due_time IS NULL, assessment.due_time,

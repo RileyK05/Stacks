@@ -11,7 +11,8 @@ JOIN chunks AS chunk ON chunk.chunk_id = emb.chunk_id
 JOIN sources AS source ON source.source_id = chunk.source_id
 WHERE source.course_id = :course_id
   AND (source.status = 'indexed' OR EXISTS (SELECT 1 FROM source_indexes WHERE source_id = source.source_id))
-  AND EXISTS (SELECT 1 FROM courses WHERE course_id = source.course_id AND deleted_at IS NULL)
+  AND EXISTS (SELECT 1 FROM courses WHERE course_id = source.course_id AND deleted_at IS NULL
+               AND owner_id = current_owner())
   AND emb.model = :model
 ORDER BY chunk.chunk_id;
 

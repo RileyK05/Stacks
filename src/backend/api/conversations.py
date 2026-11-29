@@ -38,6 +38,7 @@ from src.backend.student_model import learning, research
 from src.backend.tutor import answer as tutor_answer
 from src.backend.tutor import chat, syllabus
 from src.backend.tutor.compose import Intent, asks_for_review, classify_intent
+from starlette.concurrency import run_in_threadpool
 
 router = APIRouter(prefix="/courses/{course_id}/conversations", tags=["conversations"])
 
@@ -406,6 +407,10 @@ async def stream_message(
     payload: SendMessage,
     background: BackgroundTasks,
 ) -> StreamingResponse:
+    # Check the chat before the stream starts: once it does, the status is
+    # already 200 and a missing (or another owner's) chat could only be an
+    # error event, not the 404 it is.
+    await run_in_threadpool(_require_conversation, course_id, conversation_id)
     return stream_turn(
         lambda: send_message(course_id, conversation_id, payload, background),
         background,

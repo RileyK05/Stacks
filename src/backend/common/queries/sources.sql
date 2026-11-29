@@ -1,6 +1,7 @@
 -- name: active_course_exists
 SELECT course_id FROM courses
-WHERE course_id = :course_id AND deleted_at IS NULL;
+WHERE course_id = :course_id AND deleted_at IS NULL
+  AND owner_id = current_owner();
 
 -- name: find_by_hash
 SELECT source_id

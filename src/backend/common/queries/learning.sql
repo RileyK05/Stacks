@@ -80,7 +80,8 @@ DELETE FROM learning_observations
 WHERE course_id = :course_id AND LOWER(topic) = LOWER(:topic) AND capability = :capability;
 
 -- name: core_observations
-SELECT * FROM core_method_observations ORDER BY created_at, observation_id;
+SELECT * FROM core_method_observations WHERE owner_id = current_owner()
+ORDER BY created_at, observation_id;
 
 -- name: core_observation
 INSERT INTO core_method_observations(observation_id, course_ref, method, correct, helped, fresh, evidence)
@@ -88,7 +89,8 @@ VALUES(:observation_id, :course_ref, :method, :correct, :helped, :fresh, :eviden
 ON CONFLICT(observation_id) DO UPDATE SET correct = excluded.correct, evidence = excluded.evidence;
 
 -- name: forget_method
-DELETE FROM core_method_observations WHERE method = :method;
+DELETE FROM core_method_observations
+WHERE method = :method AND owner_id = current_owner();
 
 -- name: experiments
 SELECT * FROM learning_experiments WHERE course_id = :course_id ORDER BY created_at, experiment_id;

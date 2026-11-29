@@ -22,6 +22,8 @@ def whole_library_queue(
     limit: Annotated[int, Query(ge=1, le=20)] = 6,
     course_id: UUID | None = None,
 ) -> StudyQueue:
+    if course_id is not None:
+        require_course(course_id)
     with connection() as conn:
         return study_queue.build(
             conn, date.today(), days=days, limit=limit, course_id=course_id

@@ -29,6 +29,7 @@ from src.backend.common import (
     usage_repo,
 )
 from src.backend.common.db import connection
+from starlette.concurrency import run_in_threadpool
 
 router = APIRouter(prefix="/assistant", tags=["assistant"])
 MESSAGE_MAX_LENGTH = 2000
@@ -440,6 +441,8 @@ async def stream_message(
     payload: SendAssistantMessage,
     background: BackgroundTasks,
 ) -> StreamingResponse:
+    # Check the thread before the stream starts (see api/conversations.py).
+    await run_in_threadpool(_require_thread, thread_id)
     return stream_turn(
         lambda: send_message(thread_id, payload, background),
         background,

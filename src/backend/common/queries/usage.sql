@@ -15,6 +15,7 @@ RETURNING ledger_id, course_id, course_label, task, provider, model,
 SELECT ledger_id, course_id, course_label, task, provider, model,
        input_tokens, output_tokens, usage_reported, created_at
 FROM usage_ledger
+WHERE owner_id = current_owner()
 ORDER BY created_at DESC
 LIMIT :limit;
 
@@ -24,7 +25,7 @@ LIMIT :limit;
 SELECT COALESCE(SUM(input_tokens + output_tokens), 0) AS spent,
        COUNT(CASE WHEN usage_reported IS NOT 1 THEN 1 END) AS calls_without_usage
 FROM usage_ledger
-WHERE created_at >= :since AND is_local = 0;
+WHERE created_at >= :since AND is_local = 0 AND owner_id = current_owner();
 
 -- name: totals_since
 SELECT provider, model, task,
@@ -33,6 +34,6 @@ SELECT provider, model, task,
        COALESCE(SUM(input_tokens), 0) AS input_tokens,
        COALESCE(SUM(output_tokens), 0) AS output_tokens
 FROM usage_ledger
-WHERE created_at >= :since
+WHERE created_at >= :since AND owner_id = current_owner()
 GROUP BY provider, model, task
 ORDER BY provider, model, task;

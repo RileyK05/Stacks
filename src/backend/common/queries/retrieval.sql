@@ -20,7 +20,8 @@ JOIN sources AS source ON source.source_id = chunk.source_id
 WHERE chunks_fts MATCH :match
   AND source.course_id = :course_id
   AND (source.status = 'indexed' OR EXISTS (SELECT 1 FROM source_indexes WHERE source_id = source.source_id))
-  AND EXISTS (SELECT 1 FROM courses WHERE course_id = source.course_id AND deleted_at IS NULL)
+  AND EXISTS (SELECT 1 FROM courses WHERE course_id = source.course_id AND deleted_at IS NULL
+               AND owner_id = current_owner())
   AND (:source_ids IS NULL OR source.source_id IN (SELECT value FROM json_each(:source_ids)))
 ORDER BY rank DESC, chunk.chunk_index
 LIMIT :limit;
@@ -33,7 +34,7 @@ FROM passage_windows AS window
 JOIN chunks AS chunk ON chunk.chunk_id = window.chunk_id
 JOIN sources AS source ON source.source_id = chunk.source_id
 JOIN courses AS course ON course.course_id = source.course_id
-WHERE source.course_id = :course_id AND course.deleted_at IS NULL
+WHERE source.course_id = :course_id AND course.deleted_at IS NULL AND course.owner_id = current_owner()
   AND window.model = :model
   AND (source.status = 'indexed' OR EXISTS (
       SELECT 1 FROM source_indexes WHERE source_id = source.source_id))
@@ -45,7 +46,7 @@ FROM chunk_embeddings AS emb
 JOIN chunks AS chunk ON chunk.chunk_id = emb.chunk_id
 JOIN sources AS source ON source.source_id = chunk.source_id
 JOIN courses AS course ON course.course_id = source.course_id
-WHERE source.course_id = :course_id AND course.deleted_at IS NULL
+WHERE source.course_id = :course_id AND course.deleted_at IS NULL AND course.owner_id = current_owner()
   AND emb.model = :model
   AND NOT EXISTS (SELECT 1 FROM passage_windows WHERE chunk_id = chunk.chunk_id)
   AND (source.status = 'indexed' OR EXISTS (SELECT 1 FROM source_indexes WHERE source_id = source.source_id))
@@ -78,7 +79,7 @@ WHERE edge.course_id = :course_id AND edge.model = :model
   AND (edge.chunk_a IN (SELECT value FROM json_each(:chunk_ids))
        OR edge.chunk_b IN (SELECT value FROM json_each(:chunk_ids)))
   AND chunk.chunk_id NOT IN (SELECT value FROM json_each(:chunk_ids))
-  AND source.course_id = :course_id AND course.deleted_at IS NULL
+  AND source.course_id = :course_id AND course.deleted_at IS NULL AND course.owner_id = current_owner()
   AND (source.status = 'indexed' OR EXISTS (SELECT 1 FROM source_indexes WHERE source_id = source.source_id))
   AND (:source_ids IS NULL OR source.source_id IN (SELECT value FROM json_each(:source_ids)))
 GROUP BY chunk.chunk_id
@@ -108,7 +109,8 @@ JOIN sources AS source ON source.source_id = chunk.source_id
 WHERE chunks_fts MATCH :match
   AND source.course_id = :course_id
   AND (source.status = 'indexed' OR EXISTS (SELECT 1 FROM source_indexes WHERE source_id = source.source_id))
-  AND EXISTS (SELECT 1 FROM courses WHERE course_id = source.course_id AND deleted_at IS NULL)
+  AND EXISTS (SELECT 1 FROM courses WHERE course_id = source.course_id AND deleted_at IS NULL
+               AND owner_id = current_owner())
   AND (:source_ids IS NULL OR source.source_id IN (SELECT value FROM json_each(:source_ids)))
 ORDER BY rank DESC, chunk.chunk_index
 LIMIT :limit;
@@ -121,7 +123,7 @@ SELECT source.source_id, source.filename
 FROM sources AS source
 JOIN courses AS course ON course.course_id = source.course_id
 WHERE source.course_id = :course_id
-  AND course.deleted_at IS NULL
+  AND course.deleted_at IS NULL AND course.owner_id = current_owner()
   AND (source.status = 'indexed' OR EXISTS (SELECT 1 FROM source_indexes WHERE source_id = source.source_id));
 
 -- name: chunk_id_locator_labels
@@ -140,7 +142,7 @@ SELECT source.source_id, source.source_type, source.filename
 FROM sources AS source
 JOIN courses AS course ON course.course_id = source.course_id
 WHERE source.course_id = :course_id
-  AND course.deleted_at IS NULL
+  AND course.deleted_at IS NULL AND course.owner_id = current_owner()
   AND (source.status = 'indexed' OR EXISTS (SELECT 1 FROM source_indexes WHERE source_id = source.source_id));
 
 -- name: embedding_fingerprint

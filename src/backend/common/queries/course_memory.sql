@@ -25,6 +25,8 @@ ORDER BY filename
 LIMIT 10;
 
 -- name: course_name
+-- Internal: every caller passes a course it already resolved through an
+-- owner-checked lookup, so this name lookup stays unfiltered.
 SELECT name FROM courses WHERE course_id = :course_id;
 
 -- name: upsert_memory
@@ -46,6 +48,7 @@ SET name = excluded.name,
 SELECT memory_id, course_id, course_ref, name, summary, key_concepts,
        token_budget, summary_version, created_at, updated_at
 FROM course_memories
+WHERE owner_id = current_owner()
 ORDER BY updated_at DESC;
 
 -- name: delete_memory
