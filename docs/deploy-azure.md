@@ -60,7 +60,7 @@ Portal: **Create a resource → Azure Database for PostgreSQL → Flexible serve
    as the admin, and give the app its own role and database:
 
    ```sql
-   CREATE ROLE stacks_app LOGIN PASSWORD 'choose-a-strong-password';
+   CREATE ROLE stacks_app LOGIN PASSWORD '<a strong password>';
    GRANT stacks_app TO CURRENT_USER;
    CREATE DATABASE stacks OWNER stacks_app;
    ```
