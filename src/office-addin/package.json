@@ -8,7 +8,7 @@
     "test": "node --test *.test.js"
   },
   "devDependencies": {
-    "@types/office-js": "^1.0.610",
-    "typescript": "^5.8.0"
+    "@types/office-js": "^1.0.618",
+    "typescript": "^7.0.2"
   }
 }
