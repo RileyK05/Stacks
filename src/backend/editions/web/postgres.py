@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from src.backend.ports.actor import bound as bound_actor
+from src.backend.ports.actor import in_system_scope
 from src.backend.ports.database import Dialect
 
 logger = logging.getLogger(__name__)
@@ -232,7 +233,7 @@ class PgConnection:
 
     def __init__(self, raw: Any) -> None:
         self._raw = raw
-        self._owner: str | None = None
+        self._scope: tuple[str, str] | None = None
         self.memo: dict[Any, Any] = {}
         self.total_changes = 0
 
@@ -242,14 +243,19 @@ class PgConnection:
 
     def _bind_owner(self) -> None:
         actor = bound_actor()
-        owner = "" if actor is None else str(actor.owner_id)
-        if owner != self._owner:
-            # Session scope (not LOCAL): the setting must survive the
+        scope = (
+            "" if actor is None else str(actor.owner_id),
+            "on" if in_system_scope() else "",
+        )
+        if scope != self._scope:
+            # Session scope (not LOCAL): the settings must survive the
             # caller's own commits within this unit of work.
             self._raw.execute(
-                "SELECT set_config('stacks.owner_id', %s, false)", (owner,)
+                "SELECT set_config('stacks.owner_id', %s, false),"
+                " set_config('stacks.system', %s, false)",
+                scope,
             )
-            self._owner = owner
+            self._scope = scope
 
     def execute(self, sql: str, params: Any = None) -> PgCursor:
         if _BEGIN_RE.match(sql):
@@ -353,9 +359,22 @@ class PostgresDatabase:
         return None
 
 
+def _pending(done: set[str]) -> list[tuple[str, Path]]:
+    """The shared series (twins of SQLite migrations, `NNN_*.sql`), then the
+    web-only series (`web/NNN_*.sql`, recorded as `web-NNN`). Web-only
+    tables reference only each other, so the two series never interleave."""
+    pending = []
+    for directory, prefix in ((MIGRATIONS_DIR, ""), (MIGRATIONS_DIR / "web", "web-")):
+        for path in sorted(directory.glob("*.sql")):
+            match = _MIGRATION_RE.match(path.name)
+            if match and prefix + match.group(1) not in done:
+                pending.append((prefix + match.group(1), path))
+    return pending
+
+
 def migrate_postgres(dsn: str) -> list[str]:
     """Apply the unapplied Postgres migrations in order, each in its own
-    transaction. The numbers match the SQLite migrations they mirror
+    transaction. The shared numbers match the SQLite migrations they mirror
     (036 is the baseline equal to SQLite at 036)."""
     import psycopg
 
@@ -367,10 +386,7 @@ def migrate_postgres(dsn: str) -> list[str]:
         )
         conn.commit()
         done = {row[0] for row in conn.execute("SELECT version FROM schema_migrations")}
-        for path in sorted(MIGRATIONS_DIR.glob("*.sql")):
-            match = _MIGRATION_RE.match(path.name)
-            if not match or match.group(1) in done:
-                continue
+        for version, path in _pending(done):
             script = path.read_text(encoding="utf-8")
             # The baseline creates schema_migrations itself.
             script = script.replace(
@@ -381,7 +397,7 @@ def migrate_postgres(dsn: str) -> list[str]:
                 conn.execute(script)
                 conn.execute(
                     "INSERT INTO schema_migrations (version) VALUES (%s)",
-                    (match.group(1),),
+                    (version,),
                 )
-            applied.append(match.group(1))
+            applied.append(version)
     return applied

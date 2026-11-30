@@ -79,7 +79,7 @@ WHERE source_id IN (
     ORDER BY pending.created_at
     LIMIT :limit
 )
-RETURNING source_id, course_id, reason;
+RETURNING source_id, course_id, reason, owner_id;
 
 -- name: clear_pending_source
 DELETE FROM pending_ingestion

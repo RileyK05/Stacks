@@ -99,6 +99,9 @@ def upload_source(
             stored_temp, stored_encoding, stored_size = (
                 storage.compress_temp_for_storage(temp_path, mime_type)
             )
+            # Cloud storage is metered by what is stored (decision 004); the
+            # desktop's own disk never is.
+            ports.costs().check_storage(course_id=course_id, incoming_bytes=stored_size)
             final_uri = ports.blobs().write_from_temp(course_id, source_id, stored_temp)
             final_written = True
             try:

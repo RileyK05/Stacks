@@ -18,7 +18,19 @@ from uuid import UUID
 
 
 class CostMeter(Protocol):
-    def check(self, *, task: str, provider: str, is_local: bool) -> None: ...
+    def check(
+        self, *, task: str, provider: str, is_local: bool, connection: str = ""
+    ) -> None:
+        """Before a model call. `connection` says whose key serves it (on
+        web, `platform:<preset>` or `own:<preset>`); only platform calls are
+        metered against a budget."""
+        ...
+
+    def check_storage(self, *, course_id: UUID, incoming_bytes: int) -> None:
+        """Before a file is stored: raises when it would exceed the account's
+        cloud storage caps. The desktop stores on the user's own disk, so its
+        meter never refuses."""
+        ...
 
     def record(
         self,
@@ -33,4 +45,5 @@ class CostMeter(Protocol):
         usage_reported: bool,
         cache_read_tokens: int,
         cache_write_tokens: int,
+        connection: str = "",
     ) -> None: ...

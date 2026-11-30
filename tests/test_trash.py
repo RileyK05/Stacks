@@ -314,6 +314,16 @@ def test_course_memory_refresh_updates_updated_at_not_created_at() -> None:
 # --- orphan sweep ---------------------------------------------------------------
 
 
+def _sweep(**kwargs):  # type: ignore[no-untyped-def]
+    """The sweep runs where maintenance runs it: in the system scope. On
+    Postgres it refuses anywhere else (row-level security would hide every
+    row and make every stored file look orphaned)."""
+    from src.backend.ports.actor import system_scope
+
+    with system_scope():
+        return courses_repo.sweep_storage_orphans(**kwargs)
+
+
 def test_sweep_removes_orphan_course_directories_only() -> None:
     orphan = uuid4()
     survivor = _course("Sweep Survivor")
@@ -329,11 +339,11 @@ def test_sweep_removes_orphan_course_directories_only() -> None:
     foreign = storage.storage_root() / "operator-staging"
     foreign.mkdir(parents=True, exist_ok=True)
 
-    assert orphan not in courses_repo.sweep_storage_orphans(min_age=timedelta(hours=1))
+    assert orphan not in _sweep(min_age=timedelta(hours=1))
     assert orphan_dir.exists()
     _age(fresh)
     _age(orphan_dir)
-    swept = courses_repo.sweep_storage_orphans(min_age=timedelta(hours=1))
+    swept = _sweep(min_age=timedelta(hours=1))
     assert orphan in swept and survivor not in swept
     assert not orphan_dir.exists()
     assert keep_dir.exists() and foreign.exists()
@@ -347,12 +357,12 @@ def test_sweep_removes_uncommitted_source_file_in_live_course_dir() -> None:
     live = _source(course_id)
     ghost_path = storage.write_stored(course_id, uuid4(), b"orphan")
 
-    courses_repo.sweep_storage_orphans(min_age=timedelta(hours=1))
+    _sweep(min_age=timedelta(hours=1))
     assert ghost_path.exists()
 
     _age(ghost_path)
     _age(storage.source_disk_path(course_id, live))
-    courses_repo.sweep_storage_orphans(min_age=timedelta(hours=1))
+    _sweep(min_age=timedelta(hours=1))
     assert not ghost_path.exists()
     assert storage.source_disk_path(course_id, live).exists()
 
@@ -365,11 +375,11 @@ def test_sweep_leaves_fresh_orphan_dir_alone() -> None:
     target_dir.mkdir(parents=True)
     fresh = target_dir / f"{uuid4()}.bin"
     fresh.write_bytes(b"upload in flight")
-    assert target not in courses_repo.sweep_storage_orphans(min_age=timedelta(hours=1))
+    assert target not in _sweep(min_age=timedelta(hours=1))
     assert fresh.exists()
     _age(fresh)
     _age(target_dir)
-    courses_repo.sweep_storage_orphans(min_age=timedelta(hours=1))
+    _sweep(min_age=timedelta(hours=1))
     assert not target_dir.exists()
 
 
@@ -383,7 +393,7 @@ def test_sweep_removes_interrupted_staging_files_but_keeps_fresh_ones() -> None:
     fresh = course_dir / f".{uuid4()}-ff00ff00.tmp"
     fresh.write_bytes(b"write in progress")
 
-    courses_repo.sweep_storage_orphans(min_age=timedelta(hours=1))
+    _sweep(min_age=timedelta(hours=1))
     assert not stale.exists()
     assert fresh.exists()
     assert storage.source_disk_path(course_id, live).exists()

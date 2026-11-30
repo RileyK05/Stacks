@@ -53,7 +53,7 @@ WHERE course_id = :course_id AND deleted_at IS NOT NULL AND owner_id = current_o
 RETURNING course_id, name, created_at, deleted_at, purge_after;
 
 -- name: due_for_purge
-SELECT course_id
+SELECT course_id, owner_id
 FROM courses
 WHERE purge_after IS NOT NULL AND purge_after <= :now
 ORDER BY purge_after

@@ -42,6 +42,10 @@ class Edition:
     """Blocking steps run in order before the services start (migrations)."""
     shutdown: list[Callable[[], None]] = field(default_factory=list)
     """Blocking steps run after the services stop."""
+    route_model: Callable[[str, Any, Any, bool], Any] | None = None
+    """(task, task class, chat model choice, bigger) -> the endpoint to call,
+    or None. Unset on desktop, where the user's Settings decide; the web
+    edition routes by the account's tier (security rule 11)."""
 
 
 _active: Edition | None = None

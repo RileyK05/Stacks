@@ -10,6 +10,7 @@ survives because it has no foreign key to the course.
 from __future__ import annotations
 
 import logging
+from contextlib import AbstractContextManager, nullcontext
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,7 @@ from src.backend.common.db import connection, json_ids, utc_now
 from src.backend.common.lifecycle_config import load_lifecycle_policy
 from src.backend.common.queries import get
 from src.backend.common.schemas.identity import Course
+from src.backend.ports.actor import Actor, bind, in_system_scope, system_scope
 
 _FILE = "courses"
 logger = logging.getLogger(__name__)
@@ -159,17 +161,21 @@ def purge_due(*, now: datetime | None = None, limit: int = 100) -> list[UUID]:
     purges in its own transaction, so one failure never blocks the rest;
     a failed course stays due and is retried on the next pass."""
     reference = now or utc_now()
-    with connection() as conn:
+    # Finding due courses spans every owner (the system scope); each purge
+    # then runs as the course's owner, whose lookups are owner-checked.
+    with system_scope(), connection() as conn:
         due = [
-            row["course_id"]
+            (row["course_id"], row["owner_id"])
             for row in conn.execute(
                 get(_FILE, "due_for_purge"), {"now": reference, "limit": limit}
             ).fetchall()
         ]
     purged: list[UUID] = []
-    for course_id in due:
+    for course_id, owner in due:
         try:
-            if purge_course(course_id):
+            with _as_owner(owner):
+                purged_now = purge_course(course_id)
+            if purged_now:
                 purged.append(course_id)
         except Exception:
             logger.exception("purge failed for course %s; will retry", course_id)
@@ -206,7 +212,12 @@ def sweep_storage_orphans(*, limit: int = 100, min_age: timedelta) -> list[UUID]
         except OSError:
             return False
 
-    with connection() as conn:
+    # These reads must see every owner's rows: anything they miss looks
+    # orphaned and is deleted. So they run in the system scope, and on an
+    # engine with row-level security nothing else may call the sweep.
+    if ports.database().dialect != "sqlite" and not in_system_scope():
+        raise RuntimeError("the orphan sweep must run in the system scope")
+    with system_scope(), connection() as conn:
         db_course_ids = {
             UUID(str(row["course_id"]))
             for row in conn.execute(get(_FILE, "all_course_ids")).fetchall()
@@ -256,3 +267,15 @@ def sweep_storage_orphans(*, limit: int = 100, min_age: timedelta) -> list[UUID]
                 continue
             swept.append(course_id)
     return swept
+
+
+def _as_owner(owner: Any) -> AbstractContextManager[object]:
+    if owner is None:
+        return nullcontext()
+    return bind(
+        Actor(
+            owner_id=UUID(str(owner)),
+            edition=ports.active().name,
+            authenticated_by="system",
+        )
+    )

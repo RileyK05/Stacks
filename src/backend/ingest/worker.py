@@ -16,13 +16,16 @@ logged, so the event is visible without querying).
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
 import threading
 import time
 from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
+from src.backend import ports
 from src.backend.common import power, syllabus_sync
 from src.backend.common.db import Connection, connection
 from src.backend.common.queries import get
@@ -30,6 +33,7 @@ from src.backend.ingest import runs
 from src.backend.ingest.config import load_ingestion_config
 from src.backend.ingest.orchestrator import refresh_course_graph, run_ingestion
 from src.backend.ingest.pipeline import IngestionPipelineError
+from src.backend.ports.actor import Actor, bind, system_scope
 
 logger = logging.getLogger(__name__)
 
@@ -56,10 +60,14 @@ def process_batch(
     holding the process open for an unbounded time on a large backlog."""
     attempted = 0
     succeeded = 0
-    changed_courses: set[UUID] = set()
+    changed_courses: dict[UUID, UUID | None] = {}
     try:
         while attempted < limit and (should_stop is None or not should_stop()):
-            with connection() as conn:
+            # Claiming spans every owner's queue (the system scope); the job
+            # itself then runs as the source's owner, so row-level security
+            # applies to everything it reads and writes (web edition). On
+            # the desktop both are the one local owner.
+            with system_scope(), connection() as conn:
                 _release_stale_claims(conn)
                 _fail_exhausted_claims(conn)
                 claimed = runs.claim_pending_sources(conn, limit=1)
@@ -69,24 +77,40 @@ def process_batch(
             row = claimed[0]
             attempted += 1
             source_id = row["source_id"]
+            owner = row.get("owner_id")
             started = time.monotonic()
             logger.info("indexing source %s", source_id)
             # Someone is watching this source's progress: run it at full
             # speed rather than on throttled efficiency cores.
-            with power.user_waiting():
+            with power.user_waiting(), _as_owner(owner):
                 indexed = _ingest_claimed(source_id)
             if indexed:
                 succeeded += 1
-                changed_courses.add(row["course_id"])
+                changed_courses[row["course_id"]] = owner
                 logger.info(
                     "indexed source %s in %.1fs", source_id, time.monotonic() - started
                 )
     finally:
         with power.user_waiting():
-            for course_id in changed_courses:
-                refresh_course_graph(course_id)
-                syllabus_sync.refresh_safely(course_id)
+            for course_id, owner in changed_courses.items():
+                with _as_owner(owner):
+                    refresh_course_graph(course_id)
+                    syllabus_sync.refresh_safely(course_id)
     return attempted, succeeded
+
+
+def _as_owner(owner: UUID | None) -> AbstractContextManager[object]:
+    """Run a job as its owner. Unowned rows (none after migration 036) run
+    unbound, as before."""
+    if owner is None:
+        return nullcontext()
+    return bind(
+        Actor(
+            owner_id=UUID(str(owner)),
+            edition=ports.active().name,
+            authenticated_by="system",
+        )
+    )
 
 
 def _recover_at_startup() -> None:
@@ -112,7 +136,12 @@ def _ingest_claimed(source_id: UUID) -> bool:
             except Exception:
                 logger.exception("could not heartbeat ingestion %s", source_id)
 
-    heartbeat_thread = threading.Thread(target=heartbeat, daemon=True)
+    # The heartbeat runs in a copy of this job's context, so it acts for the
+    # same owner: a bare thread starts unbound, and on Postgres an unbound
+    # heartbeat would touch no row and let the claim go stale mid-run.
+    heartbeat_thread = threading.Thread(
+        target=contextvars.copy_context().run, args=(heartbeat,), daemon=True
+    )
     heartbeat_thread.start()
     try:
         with connection() as conn:

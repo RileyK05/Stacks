@@ -275,10 +275,13 @@ def _generate(
     key = cls.value + (
         choice.model_dump_json() if choice is not None and not bigger else ""
     )
+    router = ports.active().route_model
     endpoint = operation.endpoint(
         key,
         lambda: (
-            providers.resolve_choice(choice)
+            router(task, cls, choice, bigger)
+            if router is not None
+            else providers.resolve_choice(choice)
             if choice is not None and not bigger
             else providers.resolve(cls)
         ),
@@ -297,12 +300,17 @@ def _generate(
         else:
             message = "no model provider configured — choose one in Settings"
         raise ProviderUnavailableError(message)
-    pinned = bigger or choice is not None
+    # A routed call (the web edition's tier router) never falls back to a
+    # local model: a server has none, and the tier chose the model.
+    pinned = bigger or choice is not None or router is not None
     interactive = providers.task_class(task) is not providers.TaskClass.BACKGROUND
     fell_back = key in operation.local_fallbacks
     try:
         ports.costs().check(
-            task=task, provider=endpoint.name, is_local=endpoint.is_local
+            task=task,
+            provider=endpoint.name,
+            is_local=endpoint.is_local,
+            connection=endpoint.connection,
         )
         if endpoint.name == "local":
             with _LOCAL_RUNNER.turn(interactive):
@@ -442,6 +450,7 @@ def _recorded_call(
             usage_reported=reported,
             cache_read_tokens=cache_read,
             cache_write_tokens=cache_write,
+            connection=endpoint.connection,
         )
         recorded = True
         usage_reported = reported
@@ -549,7 +558,7 @@ def request_body(
             if profile and profile.temperature is not None
             else defaults.temperature
         ),
-        "max_tokens": (
+        "max_tokens": generation.max_output_tokens(
             generation.output_allowance()
             or (profile.max_output_tokens if profile else None)
             or defaults.max_output_tokens
@@ -699,7 +708,10 @@ def _call_provider(
             if remaining is not None:
                 timeout = min(timeout, remaining)
             ports.costs().check(
-                task=task, provider=endpoint.name, is_local=endpoint.is_local
+                task=task,
+                provider=endpoint.name,
+                is_local=endpoint.is_local,
+                connection=endpoint.connection,
             )
             if stream is not None:
                 response = stream.request(
@@ -960,7 +972,7 @@ def anthropic_request(
         }
     request: dict[str, Any] = {
         "model": endpoint.model,
-        "max_tokens": (
+        "max_tokens": generation.max_output_tokens(
             generation.output_allowance()
             or (profile.max_output_tokens if profile else None)
             or defaults.max_output_tokens
@@ -998,7 +1010,12 @@ def _call_anthropic(
     remaining = generation.before_http(request)
     if remaining is not None:
         timeout = min(timeout, remaining)
-    ports.costs().check(task=task, provider=endpoint.name, is_local=endpoint.is_local)
+    ports.costs().check(
+        task=task,
+        provider=endpoint.name,
+        is_local=endpoint.is_local,
+        connection=endpoint.connection,
+    )
     client = anthropic_client(endpoint.base_url, endpoint.api_key, timeout=timeout)
     try:
         with client.beta.messages.stream(**request) as stream:

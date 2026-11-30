@@ -55,3 +55,25 @@ def bind(actor: Actor) -> Iterator[Actor]:
         yield actor
     finally:
         _BOUND.reset(token)
+
+
+_SYSTEM: ContextVar[bool] = ContextVar("stacks_system_scope", default=False)
+
+
+def in_system_scope() -> bool:
+    return _SYSTEM.get()
+
+
+@contextmanager
+def system_scope() -> Iterator[None]:
+    """Work that spans every owner on purpose: the web worker claiming the
+    next queued source, maintenance finding courses due for purge. On
+    Postgres it sets `stacks.system`, which the row-level security policies
+    admit next to `current_owner()`; on the desktop (one owner) it changes
+    nothing. Requests never enter it: only background loops call this,
+    and they bind the job's owner (`bind`) before doing the job itself."""
+    token = _SYSTEM.set(True)
+    try:
+        yield
+    finally:
+        _SYSTEM.reset(token)

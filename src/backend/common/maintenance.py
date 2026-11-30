@@ -10,6 +10,7 @@ from datetime import timedelta
 
 from src.backend.common import courses_repo
 from src.backend.common.lifecycle_config import load_lifecycle_policy
+from src.backend.ports.actor import system_scope
 
 logger = logging.getLogger(__name__)
 
@@ -22,9 +23,11 @@ def run_once(*, should_stop: Callable[[], bool] | None = None) -> tuple[int, int
     purged = len(courses_repo.purge_due())
     if should_stop is not None and should_stop():
         return purged, 0
-    swept = courses_repo.sweep_storage_orphans(
-        min_age=timedelta(seconds=load_lifecycle_policy().orphan_min_age_seconds)
-    )
+    # The sweep must see every owner's rows (ports/actor.system_scope).
+    with system_scope():
+        swept = courses_repo.sweep_storage_orphans(
+            min_age=timedelta(seconds=load_lifecycle_policy().orphan_min_age_seconds)
+        )
     return purged, len(swept)
 
 

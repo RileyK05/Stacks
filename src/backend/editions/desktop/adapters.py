@@ -144,13 +144,18 @@ class LocalCostMeter:
     """The user's own optional monthly cloud budget. Local models are free,
     so a local call is never checked."""
 
-    def check(self, *, task: str, provider: str, is_local: bool) -> None:
-        del task, provider
+    def check(
+        self, *, task: str, provider: str, is_local: bool, connection: str = ""
+    ) -> None:
+        del task, provider, connection
         if is_local:
             return
         from src.backend.common import usage_repo
 
         usage_repo.check_cloud_budget()
+
+    def check_storage(self, *, course_id: UUID, incoming_bytes: int) -> None:
+        del course_id, incoming_bytes
 
     def record(
         self,
@@ -165,7 +170,9 @@ class LocalCostMeter:
         usage_reported: bool,
         cache_read_tokens: int,
         cache_write_tokens: int,
+        connection: str = "",
     ) -> None:
+        del connection
         from src.backend.common import usage_repo
 
         usage_repo.record(
