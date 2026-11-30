@@ -1,0 +1,91 @@
+# Deploy the web edition (apps/web + the Python API and worker) to Azure App
+# Service. The desktop app is not built or deployed here: changes under
+# apps/desktop, src-tauri or the Office add-in don't trigger this workflow.
+#
+# Setup (once): docs/deploy-azure.md. It needs the repository variable
+# AZURE_WEBAPP_NAME and the secret AZURE_WEBAPP_PUBLISH_PROFILE.
+name: Deploy web (Azure)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/backend/**"
+      - "configs/**"
+      - "apps/web/**"
+      - "packages/**"
+      - "pyproject.toml"
+      - "constraints.txt"
+      - "package.json"
+      - "package-lock.json"
+      - "scripts/azure_start.sh"
+      - "scripts/dump_openapi.py"
+      - ".github/workflows/deploy-web-azure.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One deploy at a time; a newer push waits for the running one to finish.
+concurrency:
+  group: deploy-web-azure
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Build and deploy
+    runs-on: ubuntu-22.04
+    # Skips cleanly until the Azure side is set up (no failed runs before then).
+    if: vars.AZURE_WEBAPP_NAME != ''
+    environment:
+      name: production
+      url: ${{ steps.deploy.outputs.webapp-url }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            constraints.txt
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      # The web app's API types are generated from the backend, not committed.
+      - name: Install backend (for the API spec)
+        run: python -m pip install -e ".[web]" -c constraints.txt
+      - name: Build the web app
+        run: |
+          python -m scripts.dump_openapi --edition web
+          npm ci --no-audit --no-fund
+          npm run gen:api --workspace stacks-web
+          npm run build --workspace stacks-web
+
+      # Only what the server runs: the backend, its configs, the built site
+      # and the start script. App Service installs requirements.txt itself.
+      - name: Package
+        run: |
+          mkdir -p deploy/apps/web deploy/scripts
+          cp -r src configs constraints.txt deploy/
+          cp -r apps/web/build deploy/apps/web/build
+          cp scripts/azure_start.sh deploy/scripts/
+          find deploy -name __pycache__ -type d -prune -exec rm -rf {} +
+          python - <<'PY'
+          import pathlib, tomllib
+          project = tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]
+          deps = project["dependencies"] + project["optional-dependencies"]["web"]
+          pathlib.Path("deploy/requirements.txt").write_text(
+              "-c constraints.txt\n" + "\n".join(deps) + "\n"
+          )
+          PY
+
+      - name: Deploy to App Service
+        id: deploy
+        uses: azure/webapps-deploy@v3
+        with:
+          app-name: ${{ vars.AZURE_WEBAPP_NAME }}
+          publish-profile: ${{ secrets.AZURE_WEBAPP_PUBLISH_PROFILE }}
+          package: deploy

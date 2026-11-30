@@ -144,6 +144,7 @@ desktop app works exactly as before without an account.
 - [docs/AGENTS.md](docs/AGENTS.md): contributor contract
 - [apps/desktop/README.md](apps/desktop/README.md): frontend and Tauri shell
 - [apps/web/README.md](apps/web/README.md): the hosted web app
+- [docs/deploy-azure.md](docs/deploy-azure.md): deploying the web app to Azure
 
 ## License
 
