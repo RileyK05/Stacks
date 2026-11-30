@@ -10,12 +10,14 @@ to GitHub Releases through the existing release workflows.
 | Piece | Azure service | Why |
 |---|---|---|
 | API + worker + site | App Service, Linux, Python 3.12, **Basic B1** | The site isn't static: it needs the FastAPI server and a worker process. B1 is the cheapest tier that allows a custom domain with HTTPS. |
-| Database | Azure Database for PostgreSQL, Flexible Server, **Burstable B1ms**, 32 GB | The web edition requires Postgres (row-level security keeps accounts apart). |
+| Database | Azure Database for PostgreSQL, Flexible Server, **Burstable B1ms**, 32 GB | The web edition requires Postgres (row-level security keeps accounts apart). This size is in the 12-month free allowance of Azure free and Azure for Students accounts. |
 | Uploads, encoder models | App Service's persistent `/home` disk (`APP_DATA_DIR=/home/stacks-data`) | V1 stores files on disk (DE-06); `/home` survives restarts and deploys. |
 
-Rough cost at list price: about $13 a month for B1 and about $16 for the
-database (compute plus 32 GB), so about $29 a month. Set a budget alert
-(step 6) so nothing surprises you.
+Rough cost: about $13 a month for B1. The database is free for 12 months on
+an account whose **Free services** page lists "Azure Database for
+PostgreSQL: 750 hours of Flexible Server, Burstable B1MS, 32 GB storage"; at
+list price it's about $16 a month. Set a budget alert (step 6) so nothing
+surprises you.
 
 `scripts/azure_start.sh` is the startup command. It migrates the database
 once, starts the worker (restarting it if it exits), then runs the API.
@@ -27,9 +29,13 @@ trigger it.
 
 Portal: **Create a resource → Azure Database for PostgreSQL → Flexible server**.
 
-1. Workload type **Development**; compute **Burstable, B1ms**; storage 32 GB.
+1. Workload type **Development**. Then, to stay inside the free allowance:
+   - Compute: **Burstable, B1ms**.
+   - Storage: **32 GB**, with **storage auto-grow off**.
+   - High availability: **off**.
+   - Backups: the default retention, **geo-redundant backup off**.
 2. Pick the newest PostgreSQL version offered, and one region you'll use for
-   everything.
+   everything (the web app goes in the same one).
 3. Authentication: PostgreSQL authentication. Choose an admin user name and a
    strong password.
 4. Networking: **Public access**, and tick **Allow public access from any
