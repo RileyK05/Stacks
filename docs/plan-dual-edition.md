@@ -260,8 +260,11 @@ the phase that adds it.
    checks, while root checks plus a generated route-by-route test plus RLS
    enforce the same guarantee at the points that can actually be bypassed.)
 6. Another owner's resource returns 404, never 403. *Phase 2.*
-7. **Auth:** bcrypt, login throttling, email verification, short-lived access
-   + rotating refresh tokens, revocation on password change. Web uses
+7. **Auth:** scrypt password hashing (standard library, memory-hard; chosen
+   over bcrypt in phase 4 to avoid a dependency), login throttling, email
+   verification, short-lived access + rotating refresh tokens (opaque random
+   tokens stored as hashes rather than JWTs, so revocation is a delete and
+   there is no signing secret), revocation on password change. Web uses
    HttpOnly/Secure/SameSite cookies with CSRF protection; desktop uses a
    bearer token in the keyring. *Phase 4.*
 8. Desktop-only routers never mount on web (edition manifest). No server code

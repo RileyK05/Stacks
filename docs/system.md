@@ -276,6 +276,103 @@ attempt's outcome is recorded in `.activation/last.json`. Recovering to a folder
 prepares files; activating is the desktop restore. The full installed restart
 journey remains the B-10 native gate.
 
+### The web edition (phase 4)
+
+`editions/web/app.py:create_web_app` serves `/api/auth` (sign-in, no actor
+yet) and `/api` (the shared core routers, behind `csrf_guard` and the
+signed-in actor). Desktop-only routers are never imported. Ingestion and
+maintenance run in a separate worker process (`editions/web/worker.py`).
+
+**Accounts (`accounts.py`, security rule 7).**
+- **Passwords** use scrypt from the standard library, with the parameters in
+  each hash. An unknown email still costs one hash, so timing doesn't reveal
+  which emails exist.
+- **Tokens** are random 256-bit values stored only as SHA-256 hashes:
+  - access tokens last 15 minutes;
+  - refresh tokens last 30 days and rotate within a family, and presenting a
+    used one revokes the whole family;
+  - one-time verification and reset tokens.
+- **Revocation.** Changing or resetting the password deletes every token, on
+  every device.
+- **Throttling.** Failed sign-ins are throttled per normalized email and per
+  client IP (`configs/auth.toml`).
+- **No account probing.** Answers never reveal whether an email has an
+  account.
+- **Mail** goes to a console outbox in V1 (DE-06), never to the logs.
+
+**Identity (`identity.py`).**
+- **Browser:** HttpOnly/Secure/SameSite cookies, plus a readable CSRF cookie
+  that every cookie-authenticated state change must echo in `X-CSRF-Token`.
+- **Desktop:** bearer tokens, which skip CSRF because nothing ambient is
+  sent.
+- **The actor** always comes from a verified token.
+- **Rate limits:** sign-in and the proxy are limited per account and per IP,
+  in process (one dyno in V1).
+
+**Metering (`metering.py`, rule 11, `configs/tiers.toml`).**
+- **Routing.** The edition's `route_model` picks each task's model by the
+  account's tier. If the account saved its own key for that provider, the
+  call uses it, unmetered (`connection = own:<preset>`); otherwise it uses
+  the platform key, metered (`platform:<preset>`). Routed calls never fall
+  back to a local model.
+- **Before a platform call:**
+  - the email must be confirmed;
+  - the tier's weekly token budget (interactive tasks) or ingestion budget
+    (OCR) must have room;
+  - the global breaker must be open (daily and weekly totals across every
+    account, in `platform_spend`).
+- **After every call:** an append-only `cost_ledger` row. Platform calls
+  also add to the breaker's totals.
+- **Refusals** are `PlatformBudgetError`, a `BudgetExceededError`, so the
+  API answers 402 and the proxy 429.
+- **Uploads** must fit the tier's per-course and total cloud storage caps
+  (413 otherwise).
+- **Output caps.** `generation.output_cap` bounds `max_tokens` on every
+  request inside it, and the proxy applies each task's cap.
+
+**The proxy (`proxy.py`).** `POST /api/proxy/v1/chat/completions` takes the
+OpenAI shape a desktop already sends.
+- The task comes from `X-Stacks-Task` or a `task` field and must be a known
+  generation task.
+- The request's `model` is ignored.
+- The server runs the same `provider.generate` path, so routing, caps,
+  metering and the breaker all apply.
+- It answers in OpenAI shape; `stream: true` gets the answer as a single
+  chunk in V1.
+
+**Own keys (`keys.py`, rule 13).** Fernet under `STACKS_KEY_ENCRYPTION_KEY`,
+per account and preset, under row-level security with no system-scope
+exception. They're write-only: the client sees only the last four
+characters.
+
+**Logs (`logs.py`, rule 15).** A log-record factory scrubs every record:
+bearer tokens, `token=`/`password=`/`key=` values, provider keys and
+database URLs with passwords, and it cuts anything over 2000 characters.
+
+**The system scope (`ports/actor.system_scope`).** Background loops that span
+accounts enter it:
+- the worker claims the next queued source;
+- maintenance finds courses due for purge, and the orphan sweep reads every
+  course and source.
+
+The row-level security policies admit `stacks.system` next to
+`current_owner()` (migration `web/001`).
+- **Jobs run as their owner.** Each job then binds its owner: an ingestion
+  run, a purge, a graph refresh. The ingestion heartbeat thread runs in a
+  copy of the job's context.
+- **The sweep guards itself.** It refuses to run on Postgres outside the
+  system scope: without it, row-level security would hide every row, and
+  every stored file would look orphaned.
+
+**Configuration (rule 1).** Secrets come only from the environment:
+- `STACKS_PG_DSN`, `STACKS_KEY_ENCRYPTION_KEY`;
+- `STACKS_PLATFORM_<PRESET>_KEY`;
+- `STACKS_COOKIE_SECURE`, `STACKS_PUBLIC_URL` (the https address email
+  links point to), `STACKS_WEB_DIST` (optional build location).
+
+In production the app and the worker refuse to start without the DSN, a
+valid master key or an https public URL, or with insecure cookies.
+
 ## 4. Ingestion
 
 The version-7 pipeline runs extraction, OCR when required, passage preparation,
@@ -826,6 +923,34 @@ coverage but awaits native smoke tests. Section 14 defines the live-reader contr
 
 ## 10. Frontend and desktop security
 
+### Shared frontend packages (phase 5a)
+
+The desktop app (`apps/desktop`) and the web app (`apps/web`, phase 5b) are
+separate apps over three npm-workspace packages. Each app imports them by
+name (`@stacks/ui/Icon.svelte`, `@stacks/content/render`):
+
+- **`@stacks/ui`:** presentational components (Icon, Button, Badge, Card,
+  Popover, Select, TextInput, Spinner, Skeleton, EmptyState, PageHeader,
+  Monogram, ResizableSplit), `format`/`labels` helpers, the textarea action,
+  and `tokens.css`, the design tokens plus the shared component styles. An
+  app's stylesheet imports it after `@import 'tailwindcss'` and adds
+  `@source` lines for the packages, so Tailwind generates their classes.
+- **`@stacks/content`:** the one place model output becomes HTML. The
+  `sanitize` (DOMPurify) and `render` (markdown, KaTeX, citation links)
+  modules, `RichText`, citation chips, and the TipTap `DocEditor` live here.
+  Both apps sanitize identically, and a fix lands in both (security rule 10).
+- **`@stacks/api-client`:** `ApiError` and `createApiClient<Paths>`
+  (openapi-fetch). An app passes its base URL, readiness, credentials
+  (`authorize`: the desktop's app token, the web's CSRF header) and request
+  log.
+
+Packages never import Tauri, SvelteKit's `$app`, an app's `$lib`, or
+anything under `apps/`. Every `@stacks/...` import must name an export its
+package declares. `tests/test_frontend_packages.py` enforces both. The
+extraction changed no styling: the desktop build's CSS has the same 1050
+class selectors before and after.
+
+
 - The static SvelteKit build is embedded in Tauri.
 - The library and companion have separate Tauri capability files. Only the
   library receives file dialogs and external URL/file reveal permissions.
@@ -864,6 +989,47 @@ course list; typing shows grouped hits plus an **Ask Stacks** action for the
 same text. `/search?q=…` is the full grouped results page. Course-local lists
 also filter in place: chats by title and day group, sources by name/type and
 index status, artifacts by title/kind, and assessments by title and open/done.
+
+### The web app (phase 5b)
+
+`apps/web` is a static SvelteKit SPA. `create_web_app` serves its build at
+`/` (`editions/web/spa.py`, DE-05) after mounting `/api/auth` and `/api`:
+a path naming a file in the build gets that file (hashed bundles cached for
+a year), any other path gets `index.html`, and an unknown `/api/...` path
+stays a JSON 404. Paths can't leave the build directory. `STACKS_WEB_DIST`
+overrides the build location; with no build the API runs alone.
+
+**Browser hardening.**
+- Every response gets `frame-ancestors 'none'`, `nosniff`, `X-Frame-Options:
+  DENY`, `Referrer-Policy: same-origin`, `Cross-Origin-Opener-Policy` and a
+  closed `Permissions-Policy` (`spa.Hardening`).
+- The page's script policy is a CSP `<meta>` that SvelteKit writes with
+  hashes of its own inline scripts (`kit.csp`). There is no inline script of
+  ours (the theme pre-paint is `static/theme.js`). Inline styles stay allowed
+  for KaTeX.
+
+**Client.** The browser never sees the session (HttpOnly cookies). Every
+state change echoes the CSRF cookie. A 401 renews the session once, with
+concurrent failures sharing one renewal, then retries with the rotated CSRF
+token. Refusals become plain limit messages: 402 credits (unverified, used
+up, or breaker), 413 storage, 429 rate, 503 no model. `?next=` after
+sign-in only follows same-site paths. Email-link tokens are dropped from the
+address bar once read.
+
+**Email links** use `STACKS_PUBLIC_URL`. Production refuses to start without
+it, or with a non-https value, because a link built from the request's Host
+header would let anyone mail a reset link to their own site. Development
+falls back to the request's origin.
+
+**Account API for the page:**
+- `GET /api/account/usage`: typed `AccountUsageView`, covering this week's
+  credits, reading-files tokens and cloud storage against the tier;
+- `GET /api/account/keys/providers`: the providers an own key is used for,
+  meaning the ones the tier routes to.
+
+**Locally:** `python -m scripts.serve_web` runs the API, the built app and
+the worker on :8001. It keeps data under `runs/web-data`, uses a dev
+encryption key there, and prints email links to the console.
 
 ## 11. Build and release
 

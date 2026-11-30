@@ -130,7 +130,11 @@ src/
 apps/            # npm workspaces (root package.json + one root package-lock.json)
   desktop/         # SvelteKit + TS SPA; full library + optional companion
     src-tauri/     # Tauri shell: primary library, on-demand companion, backend
-packages/        # shared frontend packages (from dual-edition phase 5a)
+  web/             # SvelteKit + TS SPA for the hosted edition; built static, served at /
+packages/        # shared frontend packages (npm workspaces; never import an app or Tauri)
+  ui/              # @stacks/ui: presentational components + tokens.css
+  content/         # @stacks/content: sanitize/render model output, DocEditor
+  api-client/      # @stacks/api-client: ApiError + createApiClient (pluggable auth)
 tests/           # pytest; mirrors src/backend/ layout
 runs/            # experiment + eval logs — GITIGNORED
 docs/
@@ -181,6 +185,15 @@ frontend are separate codebases; frontend talks to backend only via its API.
     (`pytestmark = pytest.mark.usefixtures("dialect")`).
   - The Postgres half needs `STACKS_TEST_PG_DSN` for a non-superuser role
     (set in `.env` locally).
+- **Background work (`system.md` § "The web edition"):** a loop that spans
+  owners enters `ports.actor.system_scope()` only to find its work, then
+  binds the job's owner (`bind`) to do it.
+  - Requests never enter the system scope.
+  - A thread you start must run in a copy of the current context
+    (`contextvars.copy_context().run`), or it acts for nobody, and on
+    Postgres sees nothing.
+  - Anything that deletes "what the database doesn't know about" (the
+    orphan sweep) must run in the system scope.
 - **Config:** tunable/versioned parameters in `configs/`, not hardcoded.
   API keys live in the OS keychain (`common/secrets.py`), never in files or
   the database; `.env` holds only optional development settings. System
@@ -224,7 +237,10 @@ llama-server, download models, or read other apps' model folders.
 
 Frontend: npm workspaces (`apps/*`, `packages/*`). Run `npm install` once in
 the repo root; dependencies are hoisted into the root `node_modules`. The
-desktop app's commands run from `apps/desktop/` (see its README):
+web app's commands (`npm run check`, `npm test`, `npm run build`, `npm run
+gen:api`) run from `apps/web/` (see its README); `python -m
+scripts.serve_web` runs it locally. The desktop app's commands run from
+`apps/desktop/` (see its README):
 
 ```
 npm run check    # svelte-check typecheck/diagnostics (must pass)

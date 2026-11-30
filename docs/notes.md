@@ -5129,3 +5129,71 @@ the synced classes. Lessons worth keeping:
   Postgres means it sees nothing, by design. Desktop-only threads (Canvas,
   Office, runtime) are unaffected. The web worker will bind an actor per
   job (phase 4).
+
+### 2026-11-29 — The web edition's identity, metering and proxy (phase 4)
+
+- **An orphan sweep under row-level security is a data-loss bug waiting to
+  happen.** The sweep deletes stored files the database doesn't know
+  about. Run unbound on Postgres, RLS hides every row, so *every* file looks
+  orphaned. It now reads in the system scope and refuses to run outside it
+  on Postgres. Any "delete what isn't referenced" job needs the same guard.
+- **Threads drop the actor, and the job is what breaks.** The ingestion
+  heartbeat runs on its own thread. Unbound on Postgres, it would update no
+  row and let a live claim go stale, so another pass could re-claim the
+  source mid-run. It now runs in a copy of the job's context.
+- **A server has no local model.** `generate` falls back to the local model
+  when a cloud provider rate-limits. Routed (web) calls are pinned, so they
+  never try.
+- **Choices against the original rule 7, recorded:** scrypt instead of bcrypt
+  (standard library, memory-hard), and opaque hashed tokens instead of JWTs
+  (revocation is a delete, and there's no signing key to leak or rotate).
+- **Tiers use only models with a profile on file.** Both tiers route to
+  `claude-haiku-5-5`, the only platform-grade profile; Mistral needs a
+  profile in `configs/models/` before tiers can use it (stop rule: never
+  invent a model id).
+- **Deferred to phase 6:**
+  - rate limits are in-process (fine for one dyno; several need a shared
+    store);
+  - the proxy streams one chunk;
+  - mail goes to a console outbox;
+  - `app_settings` is still a single global table, which matters once web
+    settings become per account.
+
+### 2026-11-29 — Shared frontend packages and the web app (phases 5a, 5b)
+
+- **Prove an extraction changed nothing.** Moving the components into
+  `packages/` was checked by comparing the desktop build's CSS class
+  selectors before and after (1050 both times). This is cheap, and it
+  catches a missed Tailwind `@source` that type checks never would.
+- **The shared Postgres test database is one resource.** Running a
+  targeted Postgres test while the full suite runs drops and rebuilds the
+  schema under the suite. Both runs then fail with misleading errors. Run
+  Postgres tests one at a time.
+- **A log scrubber must keep the args' shape.** Clearing `record.args`
+  passed every unit test, then broke uvicorn's access log on the first
+  live request: its formatter unpacks five positional args. The scrubber
+  keeps the scrubbed args when they format to the same text as the scrubbed
+  whole, and flattens only when a secret spans template and argument.
+- **Svelte 5 refuses `bind:value` to `undefined` when the prop has a
+  default.** A key field bound to `drafts[preset]` threw
+  `props_invalid_value` and left the list blank, with no type error. Seed
+  every bound record entry before rendering.
+- **Never build email links from the Host header.** A reset link built
+  from the request's address can point anywhere the sender chooses.
+  `STACKS_PUBLIC_URL` is required in production.
+- **Retrying after a renewal needs a body copy and the new CSRF token.** A
+  request body reads once, so the session fetch clones it first. Renewal
+  rotates the CSRF cookie, so the retry re-reads it.
+- **Checked by hand in the browser (no model calls):**
+  - register, then the console link, verify and sign in;
+  - create a course and upload two files, which index through the worker
+    on Postgres;
+  - the chat's no-model state;
+  - usage meters, and saving and removing an own key (only `last4` comes
+    back);
+  - Postgres full-text search;
+  - sign out, after which protected pages go to sign-in with a safe
+    `next`.
+
+  A real answer needs `STACKS_PLATFORM_ANTHROPIC_KEY` and is left for the
+  manual pass.
