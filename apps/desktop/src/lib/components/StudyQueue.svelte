@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { components } from '$lib/api/schema';
-  import Icon, { type IconName } from '$lib/components/Icon.svelte';
+  import Icon, { type IconName } from '@stacks/ui/Icon.svelte';
 
   type Item = components['schemas']['StudyQueueItem'];
   interface Props {

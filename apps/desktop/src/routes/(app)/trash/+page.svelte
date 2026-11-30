@@ -2,18 +2,18 @@
   import { onMount } from 'svelte';
   import { api } from '$lib/api/client';
   import type { paths } from '$lib/api/schema';
-  import Button from '$lib/components/Button.svelte';
-  import EmptyState from '$lib/components/EmptyState.svelte';
+  import Button from '@stacks/ui/Button.svelte';
+  import EmptyState from '@stacks/ui/EmptyState.svelte';
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
-  import Icon from '$lib/components/Icon.svelte';
-  import Monogram from '$lib/components/Monogram.svelte';
-  import PageHeader from '$lib/components/PageHeader.svelte';
-  import Skeleton from '$lib/components/Skeleton.svelte';
+  import Icon from '@stacks/ui/Icon.svelte';
+  import Monogram from '@stacks/ui/Monogram.svelte';
+  import PageHeader from '@stacks/ui/PageHeader.svelte';
+  import Skeleton from '@stacks/ui/Skeleton.svelte';
   import { confirmDialog } from '$lib/stores/confirm.svelte';
   import { toast } from '$lib/stores/toast.svelte';
   import { artifactDraftStorage } from '$lib/stores/artifactDrafts';
-  import { formatBytes } from '$lib/utils/format';
-  import { plural } from '$lib/utils/labels';
+  import { formatBytes } from '@stacks/ui/format';
+  import { plural } from '@stacks/ui/labels';
 
   type TrashedCourse =
     paths['/trash']['get']['responses'][200]['content']['application/json'][number];

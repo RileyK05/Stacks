@@ -1,10 +1,10 @@
 <script lang="ts">
-  import Icon from '$lib/components/Icon.svelte';
-  import Skeleton from '$lib/components/Skeleton.svelte';
+  import Icon from '@stacks/ui/Icon.svelte';
+  import Skeleton from '@stacks/ui/Skeleton.svelte';
   import type { CourseChats } from '$lib/stores/chat.svelte';
   import { confirmDialog } from '$lib/stores/confirm.svelte';
   import { toast } from '$lib/stores/toast.svelte';
-  import { timeAgo } from '$lib/utils/format';
+  import { timeAgo } from '@stacks/ui/format';
 
   interface Props {
     chats: CourseChats;

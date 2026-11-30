@@ -1,7 +1,7 @@
 <script lang="ts">
   import { api } from '$lib/api/client';
   import type { components } from '$lib/api/schema';
-  import Card from '$lib/components/Card.svelte';
+  import Card from '@stacks/ui/Card.svelte';
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
   import ModelPicker, { type ModelChoice } from '$lib/components/ModelPicker.svelte';
   import { toast } from '$lib/stores/toast.svelte';

@@ -2,12 +2,12 @@
   import { onDestroy, onMount } from 'svelte';
   import { api } from '$lib/api/client';
   import type { components } from '$lib/api/schema';
-  import Button from '$lib/components/Button.svelte';
+  import Button from '@stacks/ui/Button.svelte';
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
-  import Icon from '$lib/components/Icon.svelte';
+  import Icon from '@stacks/ui/Icon.svelte';
   import { confirmDialog } from '$lib/stores/confirm.svelte';
   import { isSyncing, jobText, syncSummary } from '$lib/utils/canvas';
-  import { timeAgo } from '$lib/utils/format';
+  import { timeAgo } from '@stacks/ui/format';
 
   interface Props {
     courseId: string;

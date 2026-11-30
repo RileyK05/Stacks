@@ -1,6 +1,6 @@
 <script lang="ts">
   import CodeView from '$lib/components/CodeView.svelte';
-  import RichText from '$lib/components/RichText.svelte';
+  import RichText from '@stacks/content/RichText.svelte';
   import WorkspaceHtmlView from '$lib/components/WorkspaceHtmlView.svelte';
   import MindMapView from '$lib/components/MindMapView.svelte';
   import type { MapContext, MapSource, MindMapContent } from '$lib/stores/mindMap';
@@ -58,7 +58,7 @@
 
   // The editor (tiptap, ProseMirror, KaTeX) is the largest code on the
   // course page; load it only when a document is opened for editing.
-  const loadDocEditor = () => import('./DocEditor.svelte');
+  const loadDocEditor = () => import('@stacks/content/DocEditor.svelte');
 
   const doc = $derived(content as unknown as DocContent);
   const code = $derived(content as unknown as CodeContent);

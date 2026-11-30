@@ -3,9 +3,9 @@
   import { deliverExport, requestWorkspaceExport, type ExportOrigin } from '$lib/api/export';
   import type { SheetSession } from '$lib/stores/workspace.svelte';
   import { toast } from '$lib/stores/toast.svelte';
-  import { autoGrowTextarea } from '$lib/actions/autoGrowTextarea';
-  import Button from './Button.svelte';
-  import Icon from './Icon.svelte';
+  import { autoGrowTextarea } from '@stacks/ui/autoGrowTextarea';
+  import Button from '@stacks/ui/Button.svelte';
+  import Icon from '@stacks/ui/Icon.svelte';
   import SourceChips, { type SourceRef } from './SourceChips.svelte';
 
   interface Props {

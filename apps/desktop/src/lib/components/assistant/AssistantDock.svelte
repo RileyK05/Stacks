@@ -5,8 +5,8 @@
   import { page } from '$app/state';
   import { api } from '$lib/api/client';
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
-  import Icon from '$lib/components/Icon.svelte';
-  import Spinner from '$lib/components/Spinner.svelte';
+  import Icon from '@stacks/ui/Icon.svelte';
+  import Spinner from '@stacks/ui/Spinner.svelte';
   import AssistantExchange from '$lib/components/assistant/AssistantExchange.svelte';
   import type { Navigate } from '$lib/stores/assistant.svelte';
   import { dock } from '$lib/stores/assistantDock.svelte';

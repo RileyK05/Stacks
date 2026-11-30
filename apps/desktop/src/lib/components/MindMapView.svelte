@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import RichText from './RichText.svelte';
+  import RichText from '@stacks/content/RichText.svelte';
   import QuizArtifact from './artifacts/QuizArtifact.svelte';
   import { MapStudy } from '$lib/stores/mapStudy.svelte';
   import { groupColor, layoutMap, mapTree, revealPath, visibleNodes, type MapContext, type MapEdge, type MapSource, type MindMapContent } from '$lib/stores/mindMap';

@@ -3,13 +3,13 @@
   import { invoke, isTauri } from '@tauri-apps/api/core';
   import { onMount } from 'svelte';
   import { api } from '$lib/api/client';
-  import { ApiError } from '$lib/api/errors';
+  import { ApiError } from '@stacks/api-client/errors';
   import type { components } from '$lib/api/schema';
-  import Button from '$lib/components/Button.svelte';
-  import Card from '$lib/components/Card.svelte';
+  import Button from '@stacks/ui/Button.svelte';
+  import Card from '@stacks/ui/Card.svelte';
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
-  import Icon from '$lib/components/Icon.svelte';
-  import TextInput from '$lib/components/TextInput.svelte';
+  import Icon from '@stacks/ui/Icon.svelte';
+  import TextInput from '@stacks/ui/TextInput.svelte';
   import { confirmDialog } from '$lib/stores/confirm.svelte';
   import { toast } from '$lib/stores/toast.svelte';
   import { canvasOrigin } from '$lib/utils/canvas';

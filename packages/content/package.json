@@ -1,0 +1,35 @@
+{
+  "name": "@stacks/content",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Rendering model output safely (markdown, KaTeX, code, sanitized HTML) and the document editor.",
+  "svelte": "./src",
+  "exports": {
+    "./citationChips": "./src/citationChips.ts",
+    "./DocEditor.svelte": "./src/DocEditor.svelte",
+    "./render": "./src/render.ts",
+    "./RichText.svelte": "./src/RichText.svelte",
+    "./sanitize": "./src/sanitize.ts"
+  },
+  "dependencies": {
+    "@tiptap/core": "^3.31.3",
+    "@tiptap/extension-mathematics": "^3.31.3",
+    "@tiptap/extension-table": "^3.31.3",
+    "@tiptap/extensions": "^3.31.3",
+    "@tiptap/markdown": "^3.31.3",
+    "@tiptap/pm": "^3.31.3",
+    "@tiptap/starter-kit": "^3.31.3",
+    "dompurify": "^3.4.15",
+    "katex": "^0.18.7",
+    "marked": "^18.0.14",
+    "marked-katex-extension": "^5.1.13",
+    "@stacks/ui": "*"
+  },
+  "peerDependencies": {
+    "svelte": "^5.25.0"
+  },
+  "scripts": {
+    "test": "tsx --test src/render.test.ts"
+  }
+}

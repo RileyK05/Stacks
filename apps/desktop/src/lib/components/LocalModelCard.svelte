@@ -3,16 +3,16 @@
   import { onDestroy, onMount } from 'svelte';
   import { api } from '$lib/api/client';
   import type { paths } from '$lib/api/schema';
-  import Badge from '$lib/components/Badge.svelte';
-  import Button from '$lib/components/Button.svelte';
-  import Card from '$lib/components/Card.svelte';
+  import Badge from '@stacks/ui/Badge.svelte';
+  import Button from '@stacks/ui/Button.svelte';
+  import Card from '@stacks/ui/Card.svelte';
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
-  import Icon from '$lib/components/Icon.svelte';
-  import Skeleton from '$lib/components/Skeleton.svelte';
-  import TextInput from '$lib/components/TextInput.svelte';
+  import Icon from '@stacks/ui/Icon.svelte';
+  import Skeleton from '@stacks/ui/Skeleton.svelte';
+  import TextInput from '@stacks/ui/TextInput.svelte';
   import { confirmDialog } from '$lib/stores/confirm.svelte';
   import { toast } from '$lib/stores/toast.svelte';
-  import { formatBytes } from '$lib/utils/format';
+  import { formatBytes } from '@stacks/ui/format';
 
   type RuntimeView = paths['/runtime']['get']['responses'][200]['content']['application/json'];
   type ModelView = RuntimeView['models'][number];

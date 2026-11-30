@@ -4,14 +4,14 @@
   import { page } from '$app/state';
   import { api } from '$lib/api/client';
   import type { components, paths } from '$lib/api/schema';
-  import Button from '$lib/components/Button.svelte';
+  import Button from '@stacks/ui/Button.svelte';
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
-  import Icon, { type IconName } from '$lib/components/Icon.svelte';
+  import Icon, { type IconName } from '@stacks/ui/Icon.svelte';
   import ModelPicker from '$lib/components/ModelPicker.svelte';
-  import Monogram from '$lib/components/Monogram.svelte';
-  import Popover from '$lib/components/Popover.svelte';
-  import ResizableSplit from '$lib/components/ResizableSplit.svelte';
-  import Skeleton from '$lib/components/Skeleton.svelte';
+  import Monogram from '@stacks/ui/Monogram.svelte';
+  import Popover from '@stacks/ui/Popover.svelte';
+  import ResizableSplit from '@stacks/ui/ResizableSplit.svelte';
+  import Skeleton from '@stacks/ui/Skeleton.svelte';
   import Panel from '$lib/components/course/Panel.svelte';
   import ArtifactsPanel from '$lib/components/course/ArtifactsPanel.svelte';
   import ChatList from '$lib/components/course/ChatList.svelte';
@@ -31,9 +31,9 @@
   import { toast } from '$lib/stores/toast.svelte';
   import { draftForSaving, WorkspaceCanvas } from '$lib/stores/workspace.svelte';
   import { WorkspaceDraftRecovery } from '$lib/stores/workspaceRecovery.svelte';
-  import { formatBytes } from '$lib/utils/format';
+  import { formatBytes } from '@stacks/ui/format';
   import { showCompanion } from '$lib/utils/companion';
-  import { plural } from '$lib/utils/labels';
+  import { plural } from '@stacks/ui/labels';
 
   type CourseView =
     paths['/courses/{course_id}']['get']['responses'][200]['content']['application/json'];

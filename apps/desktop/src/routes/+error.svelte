@@ -1,6 +1,6 @@
 <script lang="ts">
   import { page } from '$app/state';
-  import Button from '$lib/components/Button.svelte';
+  import Button from '@stacks/ui/Button.svelte';
 </script>
 
 <main class="flex min-h-screen items-center justify-center bg-bg px-6">

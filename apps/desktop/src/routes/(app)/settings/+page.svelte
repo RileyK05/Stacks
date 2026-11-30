@@ -2,14 +2,14 @@
   import { onMount } from 'svelte';
   import { api } from '$lib/api/client';
   import type { components, paths } from '$lib/api/schema';
-  import Button from '$lib/components/Button.svelte';
-  import Card from '$lib/components/Card.svelte';
+  import Button from '@stacks/ui/Button.svelte';
+  import Card from '@stacks/ui/Card.svelte';
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
-  import Icon from '$lib/components/Icon.svelte';
+  import Icon from '@stacks/ui/Icon.svelte';
   import LocalModelCard from '$lib/components/LocalModelCard.svelte';
-  import PageHeader from '$lib/components/PageHeader.svelte';
-  import Skeleton from '$lib/components/Skeleton.svelte';
-  import TextInput from '$lib/components/TextInput.svelte';
+  import PageHeader from '@stacks/ui/PageHeader.svelte';
+  import Skeleton from '@stacks/ui/Skeleton.svelte';
+  import TextInput from '@stacks/ui/TextInput.svelte';
   import ConnectionsCard from '$lib/components/settings/ConnectionsCard.svelte';
   import DefaultModelsCard from '$lib/components/settings/DefaultModelsCard.svelte';
   import OfficeCard from '$lib/components/settings/OfficeCard.svelte';
@@ -17,7 +17,7 @@
   import CanvasCard from '$lib/components/settings/CanvasCard.svelte';
   import EncodersCard from '$lib/components/settings/EncodersCard.svelte';
   import { toast } from '$lib/stores/toast.svelte';
-  import { formatBytes } from '$lib/utils/format';
+  import { formatBytes } from '@stacks/ui/format';
 
   type ProvidersView = components['schemas']['ProvidersView'];
   type ModelOption = components['schemas']['ModelOption'];

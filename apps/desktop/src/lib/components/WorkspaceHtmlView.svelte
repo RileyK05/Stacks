@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { WorkspaceHtml } from '$lib/stores/workspace.svelte';
-  import { sanitizeHtml } from '$lib/utils/sanitize';
+  import { sanitizeHtml } from '@stacks/content/sanitize';
   import SourceChips, { type SourceRef } from './SourceChips.svelte';
 
   interface Props {

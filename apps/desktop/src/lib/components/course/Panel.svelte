@@ -1,18 +1,18 @@
 <script lang="ts">
   import CodeView from '$lib/components/CodeView.svelte';
   import EditableDocument from '$lib/components/EditableDocument.svelte';
-  import Icon from '$lib/components/Icon.svelte';
+  import Icon from '@stacks/ui/Icon.svelte';
   import Quiz from '$lib/components/Quiz.svelte';
   import SheetView from '$lib/components/SheetView.svelte';
   import SlidesView from '$lib/components/SlidesView.svelte';
-  import Spinner from '$lib/components/Spinner.svelte';
+  import Spinner from '@stacks/ui/Spinner.svelte';
   import WorkspaceHtmlView from '$lib/components/WorkspaceHtmlView.svelte';
   import MindMapView from '$lib/components/MindMapView.svelte';
   import { KIND_ICONS, type ArtifactKind } from '$lib/stores/artifact.svelte';
   import { materialSources, type CourseChats } from '$lib/stores/chat.svelte';
   import type { PanelState } from '$lib/stores/panel.svelte';
   import type { WorkspaceCanvas } from '$lib/stores/workspace.svelte';
-  import type { IconName } from '$lib/components/Icon.svelte';
+  import type { IconName } from '@stacks/ui/Icon.svelte';
 
   interface Props {
     panel: PanelState;

@@ -1,10 +1,10 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
-  import Icon, { type IconName } from '$lib/components/Icon.svelte';
-  import RichText from '$lib/components/RichText.svelte';
-  import Skeleton from '$lib/components/Skeleton.svelte';
-  import Spinner from '$lib/components/Spinner.svelte';
+  import Icon, { type IconName } from '@stacks/ui/Icon.svelte';
+  import RichText from '@stacks/content/RichText.svelte';
+  import Skeleton from '@stacks/ui/Skeleton.svelte';
+  import Spinner from '@stacks/ui/Spinner.svelte';
   import type { CourseChats, Turn } from '$lib/stores/chat.svelte';
   import { itemTitle, type WorkspaceCanvas } from '$lib/stores/workspace.svelte';
 

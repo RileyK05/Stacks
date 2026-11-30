@@ -2,7 +2,7 @@
   import { untrack } from 'svelte';
   import { api } from '$lib/api/client';
   import type { components } from '$lib/api/schema';
-  import Button from '$lib/components/Button.svelte';
+  import Button from '@stacks/ui/Button.svelte';
 
   let { courseId }: { courseId: string } = $props();
   type Learning = components['schemas']['LearningView'];

@@ -1,8 +1,8 @@
 <script lang="ts">
   import { open as openDialog } from '@tauri-apps/plugin-dialog';
   import { isTauri } from '@tauri-apps/api/core';
-  import Icon from '$lib/components/Icon.svelte';
-  import Popover from '$lib/components/Popover.svelte';
+  import Icon from '@stacks/ui/Icon.svelte';
+  import Popover from '@stacks/ui/Popover.svelte';
   import { OFFICE_APPS, OFFICE_EXTENSIONS, openInOffice, type OfficeApp } from '$lib/stores/office';
   import { toast } from '$lib/stores/toast.svelte';
   import { showCompanion } from '$lib/utils/companion';

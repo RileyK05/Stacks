@@ -1,6 +1,6 @@
 <script lang="ts">
-  import Icon from '$lib/components/Icon.svelte';
-  import RichText from '$lib/components/RichText.svelte';
+  import Icon from '@stacks/ui/Icon.svelte';
+  import RichText from '@stacks/content/RichText.svelte';
   import ProposalCard from '$lib/components/assistant/ProposalCard.svelte';
   import type { AssistantTurn, Proposal } from '$lib/stores/assistant.svelte';
   import { stepLine, toolIcon, usageLine } from '$lib/utils/assistant';

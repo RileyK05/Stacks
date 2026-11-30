@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { ApiError } from '$lib/api/errors';
-  import Icon from './Icon.svelte';
+  import { ApiError } from '@stacks/api-client/errors';
+  import Icon from '@stacks/ui/Icon.svelte';
 
   interface Props {
     error: unknown;

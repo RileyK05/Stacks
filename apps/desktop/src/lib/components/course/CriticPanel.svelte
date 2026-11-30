@@ -2,7 +2,7 @@
   import { untrack } from 'svelte';
   import { api } from '$lib/api/client';
   import type { components } from '$lib/api/schema';
-  import Button from '$lib/components/Button.svelte';
+  import Button from '@stacks/ui/Button.svelte';
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
   import CritiqueCards from '$lib/components/critique/CritiqueCards.svelte';
   import CritiqueControls from '$lib/components/critique/CritiqueControls.svelte';

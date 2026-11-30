@@ -1,0 +1,18 @@
+{
+  "name": "@stacks/api-client",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "The API client factory and errors, with pluggable auth (desktop app token or web cookie + CSRF).",
+  "svelte": "./src",
+  "exports": {
+    "./errors": "./src/errors.ts",
+    "./client": "./src/client.ts"
+  },
+  "dependencies": {
+    "openapi-fetch": "^0.15.0"
+  },
+  "peerDependencies": {
+    "svelte": "^5.25.0"
+  }
+}

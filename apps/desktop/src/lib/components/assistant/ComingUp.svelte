@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { api } from '$lib/api/client';
   import type { components } from '$lib/api/schema';
-  import Icon from '$lib/components/Icon.svelte';
+  import Icon from '@stacks/ui/Icon.svelte';
   import { formatDue } from '$lib/utils/assessments';
 
   type Upcoming = components['schemas']['UpcomingAssessment'];

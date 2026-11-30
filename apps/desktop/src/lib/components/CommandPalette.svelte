@@ -3,16 +3,16 @@
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import { api } from '$lib/api/client';
-  import Icon, { type IconName } from '$lib/components/Icon.svelte';
-  import Monogram from '$lib/components/Monogram.svelte';
-  import Spinner from '$lib/components/Spinner.svelte';
+  import Icon, { type IconName } from '@stacks/ui/Icon.svelte';
+  import Monogram from '@stacks/ui/Monogram.svelte';
+  import Spinner from '@stacks/ui/Spinner.svelte';
   import { dock } from '$lib/stores/assistantDock.svelte';
   import { commandPalette } from '$lib/stores/command.svelte';
   import { recentCourses } from '$lib/stores/recentCourses.svelte';
   import { toast } from '$lib/stores/toast.svelte';
   import { toggleTheme } from '$lib/stores/theme.svelte';
   import { showCompanion } from '$lib/utils/companion';
-  import { timeAgo } from '$lib/utils/format';
+  import { timeAgo } from '@stacks/ui/format';
   import {
     highlightParts,
     hitKey,

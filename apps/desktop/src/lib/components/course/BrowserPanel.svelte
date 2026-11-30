@@ -2,11 +2,11 @@
   import { onDestroy, onMount } from 'svelte';
   import { api } from '$lib/api/client';
   import type { components } from '$lib/api/schema';
-  import Badge from '$lib/components/Badge.svelte';
-  import Button from '$lib/components/Button.svelte';
+  import Badge from '@stacks/ui/Badge.svelte';
+  import Button from '@stacks/ui/Button.svelte';
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
-  import Icon from '$lib/components/Icon.svelte';
-  import RichText from '$lib/components/RichText.svelte';
+  import Icon from '@stacks/ui/Icon.svelte';
+  import RichText from '@stacks/content/RichText.svelte';
   import { toast } from '$lib/stores/toast.svelte';
   import {
     describeBrowserMode,

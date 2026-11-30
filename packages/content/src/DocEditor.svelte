@@ -7,7 +7,7 @@
   import { Placeholder } from '@tiptap/extensions';
   import StarterKit from '@tiptap/starter-kit';
   import { onDestroy, onMount } from 'svelte';
-  import Icon from '$lib/components/Icon.svelte';
+  import Icon from '@stacks/ui/Icon.svelte';
   import { citationChips } from './citationChips';
 
   interface Props {

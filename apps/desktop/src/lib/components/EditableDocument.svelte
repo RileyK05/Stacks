@@ -3,9 +3,9 @@
   import { requestWorkspaceExport, deliverExport, type ExportOrigin } from '$lib/api/export';
   import type { DocumentSession } from '$lib/stores/workspace.svelte';
   import { toast } from '$lib/stores/toast.svelte';
-  import Button from './Button.svelte';
-  import Icon from './Icon.svelte';
-  import RichText from './RichText.svelte';
+  import Button from '@stacks/ui/Button.svelte';
+  import Icon from '@stacks/ui/Icon.svelte';
+  import RichText from '@stacks/content/RichText.svelte';
   import SourceChips, { type SourceRef } from './SourceChips.svelte';
 
   interface Props {

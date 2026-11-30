@@ -1,5 +1,5 @@
 import { api } from '$lib/api/client';
-import { ApiError } from '$lib/api/errors';
+import { ApiError } from '@stacks/api-client/errors';
 import type { components } from '$lib/api/schema';
 import { chatEvents } from '$lib/stores/chat.svelte';
 import type { PageContext } from '$lib/utils/assistant';

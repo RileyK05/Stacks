@@ -1,9 +1,9 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { SlidesSession } from '$lib/stores/workspace.svelte';
-  import Button from './Button.svelte';
-  import Icon from './Icon.svelte';
-  import RichText from './RichText.svelte';
+  import Button from '@stacks/ui/Button.svelte';
+  import Icon from '@stacks/ui/Icon.svelte';
+  import RichText from '@stacks/content/RichText.svelte';
   import SourceChips, { type SourceRef } from './SourceChips.svelte';
 
   interface Props {

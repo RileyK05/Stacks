@@ -1,7 +1,7 @@
 <script lang="ts">
   import { page } from '$app/state';
-  import EmptyState from '$lib/components/EmptyState.svelte';
-  import Icon from '$lib/components/Icon.svelte';
+  import EmptyState from '@stacks/ui/EmptyState.svelte';
+  import Icon from '@stacks/ui/Icon.svelte';
 </script>
 
 <a

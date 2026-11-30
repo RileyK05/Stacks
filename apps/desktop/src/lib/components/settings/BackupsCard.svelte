@@ -4,11 +4,11 @@
   import { activateBackup, backendConnected, restartBackend } from '$lib/api/backend';
   import { api } from '$lib/api/client';
   import type { components } from '$lib/api/schema';
-  import Button from '$lib/components/Button.svelte';
-  import Card from '$lib/components/Card.svelte';
+  import Button from '@stacks/ui/Button.svelte';
+  import Card from '@stacks/ui/Card.svelte';
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
   import { toast } from '$lib/stores/toast.svelte';
-  import { formatBytes } from '$lib/utils/format';
+  import { formatBytes } from '@stacks/ui/format';
 
   type Backup = components['schemas']['BackupInfo'];
   let overview = $state<components['schemas']['BackupOverview'] | null>(null);

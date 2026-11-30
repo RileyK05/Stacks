@@ -1,7 +1,7 @@
 <script lang="ts">
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
-  import Icon from '$lib/components/Icon.svelte';
-  import Spinner from '$lib/components/Spinner.svelte';
+  import Icon from '@stacks/ui/Icon.svelte';
+  import Spinner from '@stacks/ui/Spinner.svelte';
   import AssistantReply from '$lib/components/assistant/AssistantReply.svelte';
   import type { AssistantChats, AssistantTurn, Proposal } from '$lib/stores/assistant.svelte';
   import { toast } from '$lib/stores/toast.svelte';

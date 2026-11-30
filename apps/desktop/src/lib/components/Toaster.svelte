@@ -2,7 +2,7 @@
   import { fly } from 'svelte/transition';
   import { flip } from 'svelte/animate';
   import { currentToasts, dismiss } from '$lib/stores/toast.svelte';
-  import Icon from './Icon.svelte';
+  import Icon from '@stacks/ui/Icon.svelte';
 
   let toasts = $derived(currentToasts());
 </script>

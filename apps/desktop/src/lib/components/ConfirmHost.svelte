@@ -1,7 +1,7 @@
 <script lang="ts">
   import { fade, scale } from 'svelte/transition';
-  import Button from '$lib/components/Button.svelte';
-  import Icon from '$lib/components/Icon.svelte';
+  import Button from '@stacks/ui/Button.svelte';
+  import Icon from '@stacks/ui/Icon.svelte';
   import { activePrompt, settle } from '$lib/stores/confirm.svelte';
 
   let prompt = $derived(activePrompt());

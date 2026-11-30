@@ -3,9 +3,9 @@
   import { onDestroy, onMount } from 'svelte';
   import { toast } from '$lib/stores/toast.svelte';
   import 'highlight.js/styles/github-dark.css';
-  import { sanitizeHtml } from '$lib/utils/sanitize';
+  import { sanitizeHtml } from '@stacks/content/sanitize';
   import type { WorkspaceCode } from '$lib/stores/workspace.svelte';
-  import Icon from './Icon.svelte';
+  import Icon from '@stacks/ui/Icon.svelte';
   import SourceChips, { type SourceRef } from './SourceChips.svelte';
 
   interface Props {

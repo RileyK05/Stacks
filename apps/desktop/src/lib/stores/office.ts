@@ -1,6 +1,6 @@
 import { api } from '$lib/api/client';
 import type { components } from '$lib/api/schema';
-import type { IconName } from '$lib/components/Icon.svelte';
+import type { IconName } from '@stacks/ui/Icon.svelte';
 
 export type OfficeStatus = components['schemas']['OfficeStatusView'];
 export type OfficeApp = OfficeStatus['apps'][number];

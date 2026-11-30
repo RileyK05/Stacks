@@ -1,18 +1,18 @@
 <script lang="ts">
   import { api } from '$lib/api/client';
   import type { paths } from '$lib/api/schema';
-  import Badge from '$lib/components/Badge.svelte';
-  import Button from '$lib/components/Button.svelte';
-  import Card from '$lib/components/Card.svelte';
-  import EmptyState from '$lib/components/EmptyState.svelte';
+  import Badge from '@stacks/ui/Badge.svelte';
+  import Button from '@stacks/ui/Button.svelte';
+  import Card from '@stacks/ui/Card.svelte';
+  import EmptyState from '@stacks/ui/EmptyState.svelte';
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
-  import Icon from '$lib/components/Icon.svelte';
-  import Select from '$lib/components/Select.svelte';
-  import Spinner from '$lib/components/Spinner.svelte';
+  import Icon from '@stacks/ui/Icon.svelte';
+  import Select from '@stacks/ui/Select.svelte';
+  import Spinner from '@stacks/ui/Spinner.svelte';
   import { confirmDialog } from '$lib/stores/confirm.svelte';
   import { toast } from '$lib/stores/toast.svelte';
-  import { formatBytes } from '$lib/utils/format';
-  import { humanize, plural } from '$lib/utils/labels';
+  import { formatBytes } from '@stacks/ui/format';
+  import { humanize, plural } from '@stacks/ui/labels';
   import { formatWeeks, parseWeeks, sameWeeks, weekOriginLabel } from '$lib/utils/weeks';
 
   type SourceView =

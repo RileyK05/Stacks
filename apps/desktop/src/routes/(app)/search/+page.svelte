@@ -3,14 +3,14 @@
   import { afterNavigate, replaceState } from '$app/navigation';
   import { page } from '$app/state';
   import { api } from '$lib/api/client';
-  import Button from '$lib/components/Button.svelte';
-  import EmptyState from '$lib/components/EmptyState.svelte';
+  import Button from '@stacks/ui/Button.svelte';
+  import EmptyState from '@stacks/ui/EmptyState.svelte';
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
-  import Icon from '$lib/components/Icon.svelte';
-  import Skeleton from '$lib/components/Skeleton.svelte';
+  import Icon from '@stacks/ui/Icon.svelte';
+  import Skeleton from '@stacks/ui/Skeleton.svelte';
   import { dock } from '$lib/stores/assistantDock.svelte';
   import { commandPalette } from '$lib/stores/command.svelte';
-  import { timeAgo } from '$lib/utils/format';
+  import { timeAgo } from '@stacks/ui/format';
   import {
     highlightParts,
     SEARCH_KIND_ICONS,

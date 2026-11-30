@@ -4,10 +4,10 @@
   import { page } from '$app/state';
   import { api } from '$lib/api/client';
   import type { components } from '$lib/api/schema';
-  import Button from '$lib/components/Button.svelte';
-  import EmptyState from '$lib/components/EmptyState.svelte';
+  import Button from '@stacks/ui/Button.svelte';
+  import EmptyState from '@stacks/ui/EmptyState.svelte';
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
-  import Icon from '$lib/components/Icon.svelte';
+  import Icon from '@stacks/ui/Icon.svelte';
   import StudyQueue from '$lib/components/StudyQueue.svelte';
 
   type Course = components['schemas']['CourseView'];

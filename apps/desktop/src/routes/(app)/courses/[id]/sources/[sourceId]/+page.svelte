@@ -5,7 +5,7 @@
   import type { components } from '$lib/api/schema';
   import { APP_TOKEN_HEADER, apiBase, appToken, backendConnected } from '$lib/api/backend';
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
-  import Icon from '$lib/components/Icon.svelte';
+  import Icon from '@stacks/ui/Icon.svelte';
   import SourceOutline from '$lib/components/course/SourceOutline.svelte';
   import { dock } from '$lib/stores/assistantDock.svelte';
   import { parseTranscript } from '$lib/utils/transcript';

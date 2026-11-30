@@ -1,4 +1,4 @@
-import type { IconName } from '$lib/components/Icon.svelte';
+import type { IconName } from '@stacks/ui/Icon.svelte';
 import type { components } from '$lib/api/schema';
 
 export type SearchHit = components['schemas']['SearchHitView'];

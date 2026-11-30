@@ -1,6 +1,6 @@
 <script lang="ts">
-  import Icon from '$lib/components/Icon.svelte';
-  import Popover from '$lib/components/Popover.svelte';
+  import Icon from '@stacks/ui/Icon.svelte';
+  import Popover from '@stacks/ui/Popover.svelte';
 
   interface SourceItem {
     source_id: string;

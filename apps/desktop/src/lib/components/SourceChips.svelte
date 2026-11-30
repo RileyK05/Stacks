@@ -12,7 +12,7 @@
 <script lang="ts">
   import { api } from '$lib/api/client';
   import type { components } from '$lib/api/schema';
-  import Icon from './Icon.svelte';
+  import Icon from '@stacks/ui/Icon.svelte';
 
   interface Props {
     cited: number[];

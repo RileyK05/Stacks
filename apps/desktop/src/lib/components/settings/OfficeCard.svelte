@@ -1,8 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import Button from '$lib/components/Button.svelte';
-  import Card from '$lib/components/Card.svelte';
-  import Icon from '$lib/components/Icon.svelte';
+  import Button from '@stacks/ui/Button.svelte';
+  import Card from '@stacks/ui/Card.svelte';
+  import Icon from '@stacks/ui/Icon.svelte';
   import { confirmDialog } from '$lib/stores/confirm.svelte';
   import {
     OFFICE_APPS,

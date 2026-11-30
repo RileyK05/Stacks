@@ -1,11 +1,11 @@
 <script module lang="ts">
-  let renderer: Promise<typeof import('$lib/utils/render')> | undefined;
-  const loadRenderer = () => (renderer ??= import('$lib/utils/render'));
+  let renderer: Promise<typeof import('./render')> | undefined;
+  const loadRenderer = () => (renderer ??= import('./render'));
 </script>
 
 <script lang="ts">
   import 'katex/dist/katex.min.css';
-  import type { CitationTitle } from '$lib/utils/render';
+  import type { CitationTitle } from './render';
 
   interface Props {
     text: string;

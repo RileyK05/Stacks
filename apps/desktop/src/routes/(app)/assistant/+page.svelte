@@ -3,9 +3,9 @@
   import { replaceState } from '$app/navigation';
   import { page } from '$app/state';
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
-  import Icon from '$lib/components/Icon.svelte';
-  import Skeleton from '$lib/components/Skeleton.svelte';
-  import Spinner from '$lib/components/Spinner.svelte';
+  import Icon from '@stacks/ui/Icon.svelte';
+  import Skeleton from '@stacks/ui/Skeleton.svelte';
+  import Spinner from '@stacks/ui/Spinner.svelte';
   import { goto } from '$app/navigation';
   import AssistantExchange from '$lib/components/assistant/AssistantExchange.svelte';
   import ComingUp from '$lib/components/assistant/ComingUp.svelte';

@@ -6,8 +6,8 @@
 
 <script lang="ts">
   import { api } from '$lib/api/client';
-  import Icon from '$lib/components/Icon.svelte';
-  import Popover from '$lib/components/Popover.svelte';
+  import Icon from '@stacks/ui/Icon.svelte';
+  import Popover from '@stacks/ui/Popover.svelte';
 
   type ModelOption = components['schemas']['ModelOption'];
   type Connection = components['schemas']['ConnectionView'];

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { hueFor, initials } from '$lib/utils/labels';
+  import { hueFor, initials } from './labels';
 
   interface Props {
     name: string;

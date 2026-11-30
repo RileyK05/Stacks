@@ -1,6 +1,6 @@
 <script lang="ts">
-  import Icon from '$lib/components/Icon.svelte';
-  import { autoGrowTextarea } from '$lib/actions/autoGrowTextarea';
+  import Icon from '@stacks/ui/Icon.svelte';
+  import { autoGrowTextarea } from '@stacks/ui/autoGrowTextarea';
   import type { SheetContent } from '$lib/stores/artifact.svelte';
 
   interface Props {

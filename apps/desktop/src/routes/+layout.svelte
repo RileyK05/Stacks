@@ -7,7 +7,7 @@
   import { openUrl } from '@tauri-apps/plugin-opener';
   import { onMount } from 'svelte';
   import { restartBackend } from '$lib/api/backend';
-  import Button from '$lib/components/Button.svelte';
+  import Button from '@stacks/ui/Button.svelte';
   import ConfirmHost from '$lib/components/ConfirmHost.svelte';
   import DebugHost from '$lib/components/DebugHost.svelte';
   import Toaster from '$lib/components/Toaster.svelte';

@@ -4,13 +4,13 @@
   import { beforeNavigate, goto } from '$app/navigation';
   import { page } from '$app/state';
   import { api } from '$lib/api/client';
-  import Badge from '$lib/components/Badge.svelte';
-  import Button from '$lib/components/Button.svelte';
+  import Badge from '@stacks/ui/Badge.svelte';
+  import Button from '@stacks/ui/Button.svelte';
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
-  import Icon from '$lib/components/Icon.svelte';
-  import Popover from '$lib/components/Popover.svelte';
-  import Skeleton from '$lib/components/Skeleton.svelte';
-  import Spinner from '$lib/components/Spinner.svelte';
+  import Icon from '@stacks/ui/Icon.svelte';
+  import Popover from '@stacks/ui/Popover.svelte';
+  import Skeleton from '@stacks/ui/Skeleton.svelte';
+  import Spinner from '@stacks/ui/Spinner.svelte';
   import ArtifactContent from '$lib/components/artifacts/ArtifactContent.svelte';
   import {
     EXPORT_FORMATS,
@@ -22,7 +22,7 @@
   } from '$lib/stores/artifact.svelte';
   import { confirmDialog } from '$lib/stores/confirm.svelte';
   import { toast } from '$lib/stores/toast.svelte';
-  import { timeAgo } from '$lib/utils/format';
+  import { timeAgo } from '@stacks/ui/format';
 
   const courseId = page.params.id ?? '';
   let open = $state(new OpenArtifact(courseId, page.params.artifactId ?? ''));

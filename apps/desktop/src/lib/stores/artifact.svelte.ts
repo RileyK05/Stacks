@@ -2,7 +2,7 @@ import { api } from '$lib/api/client';
 import { deliverExport, requestArtifactExport } from '$lib/api/export';
 import { isTauri } from '@tauri-apps/api/core';
 import type { components } from '$lib/api/schema';
-import type { IconName } from '$lib/components/Icon.svelte';
+import type { IconName } from '@stacks/ui/Icon.svelte';
 import {
   artifactDraftKey,
   artifactDraftStorage,

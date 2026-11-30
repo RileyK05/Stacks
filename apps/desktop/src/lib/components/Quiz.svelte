@@ -8,8 +8,8 @@
     type Confidence,
     type PracticeSession
   } from '$lib/stores/practice.svelte';
-  import Button from './Button.svelte';
-  import Icon from './Icon.svelte';
+  import Button from '@stacks/ui/Button.svelte';
+  import Icon from '@stacks/ui/Icon.svelte';
   import SourceChips, { type SourceRef } from './SourceChips.svelte';
   import QuizFeedback from './QuizFeedback.svelte';
 

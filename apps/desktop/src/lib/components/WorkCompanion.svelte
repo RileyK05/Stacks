@@ -3,8 +3,8 @@
   import { onMount, tick } from 'svelte';
   import { api } from '$lib/api/client';
   import type { components, paths } from '$lib/api/schema';
-  import Icon from '$lib/components/Icon.svelte';
-  import RichText from '$lib/components/RichText.svelte';
+  import Icon from '@stacks/ui/Icon.svelte';
+  import RichText from '@stacks/content/RichText.svelte';
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
   import CritiqueCards from '$lib/components/critique/CritiqueCards.svelte';
   import CritiqueControls from '$lib/components/critique/CritiqueControls.svelte';

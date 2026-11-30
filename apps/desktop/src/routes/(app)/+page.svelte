@@ -4,20 +4,20 @@
   import { page } from '$app/state';
   import { api } from '$lib/api/client';
   import type { components, paths } from '$lib/api/schema';
-  import Button from '$lib/components/Button.svelte';
-  import EmptyState from '$lib/components/EmptyState.svelte';
+  import Button from '@stacks/ui/Button.svelte';
+  import EmptyState from '@stacks/ui/EmptyState.svelte';
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
-  import Icon, { type IconName } from '$lib/components/Icon.svelte';
-  import Monogram from '$lib/components/Monogram.svelte';
-  import PageHeader from '$lib/components/PageHeader.svelte';
-  import Skeleton from '$lib/components/Skeleton.svelte';
+  import Icon, { type IconName } from '@stacks/ui/Icon.svelte';
+  import Monogram from '@stacks/ui/Monogram.svelte';
+  import PageHeader from '@stacks/ui/PageHeader.svelte';
+  import Skeleton from '@stacks/ui/Skeleton.svelte';
   import StudyQueue from '$lib/components/StudyQueue.svelte';
   import { KIND_ICONS, KIND_LABELS, type ArtifactKind } from '$lib/stores/artifact.svelte';
   import { dock } from '$lib/stores/assistantDock.svelte';
   import { commandPalette } from '$lib/stores/command.svelte';
   import { formatDue, daysUntil, localToday, relativeDue } from '$lib/utils/assessments';
-  import { timeAgo } from '$lib/utils/format';
-  import { plural } from '$lib/utils/labels';
+  import { timeAgo } from '@stacks/ui/format';
+  import { plural } from '@stacks/ui/labels';
 
   type Overview = components['schemas']['LibraryOverview'];
   type LibraryCourse = components['schemas']['LibraryCourseView'];

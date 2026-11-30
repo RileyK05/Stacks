@@ -1,12 +1,12 @@
 <script lang="ts">
-  import Button from '$lib/components/Button.svelte';
-  import Icon from '$lib/components/Icon.svelte';
+  import Button from '@stacks/ui/Button.svelte';
+  import Icon from '@stacks/ui/Icon.svelte';
   import Quiz from '$lib/components/Quiz.svelte';
   import { QuizSession } from '$lib/stores/workspace.svelte';
   import { QuizSessionScope } from '$lib/stores/quizSessionScope';
   import type { PracticeContext } from '$lib/stores/practice.svelte';
   import type { QuizContent } from '$lib/stores/artifact.svelte';
-  import { autoGrowTextarea } from '$lib/actions/autoGrowTextarea';
+  import { autoGrowTextarea } from '@stacks/ui/autoGrowTextarea';
 
   interface Props {
     quiz: QuizContent;

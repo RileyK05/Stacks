@@ -1,7 +1,7 @@
 // Wording for the study assistant (GET/POST /assistant/*; backend
 // src/backend/assistant). Pure, so the page stays markup and this is tested.
 
-import type { IconName } from '$lib/components/Icon.svelte';
+import type { IconName } from '@stacks/ui/Icon.svelte';
 
 export type ToolKind = 'reads' | 'material' | 'writes' | 'hands_off';
 

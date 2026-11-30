@@ -1,11 +1,11 @@
 <script lang="ts">
   import { api } from '$lib/api/client';
   import { goto } from '$app/navigation';
-  import Button from '$lib/components/Button.svelte';
-  import EmptyState from '$lib/components/EmptyState.svelte';
+  import Button from '@stacks/ui/Button.svelte';
+  import EmptyState from '@stacks/ui/EmptyState.svelte';
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
-  import Icon from '$lib/components/Icon.svelte';
-  import Skeleton from '$lib/components/Skeleton.svelte';
+  import Icon from '@stacks/ui/Icon.svelte';
+  import Skeleton from '@stacks/ui/Skeleton.svelte';
   import {
     KIND_ICONS,
     KIND_LABELS,
@@ -14,7 +14,7 @@
     type ArtifactKind,
     type ArtifactSummary
   } from '$lib/stores/artifact.svelte';
-  import { timeAgo } from '$lib/utils/format';
+  import { timeAgo } from '@stacks/ui/format';
   import { confirmDialog } from '$lib/stores/confirm.svelte';
   import { toast } from '$lib/stores/toast.svelte';
 

@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { PracticeSession, FeedbackTarget } from '$lib/stores/practice.svelte';
-  import Button from './Button.svelte';
+  import Button from '@stacks/ui/Button.svelte';
 
   let { session, index, target = 'question' }: { session: PracticeSession; index: number; target?: FeedbackTarget } = $props();
   const saved = $derived(session.rating(index, target));

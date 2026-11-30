@@ -1,0 +1,31 @@
+{
+  "name": "@stacks/ui",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Stacks's presentational components and design tokens, shared by the desktop and web apps.",
+  "svelte": "./src",
+  "exports": {
+    "./autoGrowTextarea": "./src/autoGrowTextarea.ts",
+    "./Badge.svelte": "./src/Badge.svelte",
+    "./Button.svelte": "./src/Button.svelte",
+    "./Card.svelte": "./src/Card.svelte",
+    "./EmptyState.svelte": "./src/EmptyState.svelte",
+    "./format": "./src/format.ts",
+    "./Icon.svelte": "./src/Icon.svelte",
+    "./labels": "./src/labels.ts",
+    "./Monogram.svelte": "./src/Monogram.svelte",
+    "./PageHeader.svelte": "./src/PageHeader.svelte",
+    "./Popover.svelte": "./src/Popover.svelte",
+    "./ResizableSplit.svelte": "./src/ResizableSplit.svelte",
+    "./Select.svelte": "./src/Select.svelte",
+    "./Skeleton.svelte": "./src/Skeleton.svelte",
+    "./Spinner.svelte": "./src/Spinner.svelte",
+    "./TextInput.svelte": "./src/TextInput.svelte",
+    "./tokens.css": "./src/tokens.css"
+  },
+  "dependencies": {},
+  "peerDependencies": {
+    "svelte": "^5.25.0"
+  }
+}

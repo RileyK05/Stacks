@@ -3,8 +3,8 @@
   import { fade, fly } from 'svelte/transition';
   import { page } from '$app/state';
   import CommandPalette from '$lib/components/CommandPalette.svelte';
-  import Icon, { type IconName } from '$lib/components/Icon.svelte';
-  import Monogram from '$lib/components/Monogram.svelte';
+  import Icon, { type IconName } from '@stacks/ui/Icon.svelte';
+  import Monogram from '@stacks/ui/Monogram.svelte';
   import AssistantDock from '$lib/components/assistant/AssistantDock.svelte';
   import { dock } from '$lib/stores/assistantDock.svelte';
   import { commandPalette } from '$lib/stores/command.svelte';

@@ -213,3 +213,11 @@ menu entry for it.
 Backend docs live in the repo's `docs/` (`AGENTS.md`, `project.md`,
 `system.md`, `plan-notebook.md`, `docket.md`, and `notes.md`). Historical
 decision files were removed and remain available through git history.
+
+## Shared packages
+
+Presentational components, the design tokens, safe rendering of model output,
+the document editor and the API client factory live in `packages/` (`@stacks/ui`,
+`@stacks/content`, `@stacks/api-client`), shared with the web app. Import them by
+name; they never import this app. `npm test` in the repo root runs every
+workspace's tests.
