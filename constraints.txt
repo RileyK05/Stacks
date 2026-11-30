@@ -14,34 +14,34 @@
 #   python -m pip install -e ".[dev]" -c constraints.txt
 
 anthropic==2.14.0
-cryptography==50.0.1
-fastapi==0.141.1
-fonttools==4.66.0
-httpx==0.28.1
+cryptography==50.0.2
+fastapi==0.165.0
+fonttools==4.69.1
+httpx==0.29.0
 keyring==25.7.0
-lxml==6.1.3
-markdown-it-py==4.2.0
-numpy==2.5.3
+lxml==6.2.0
+markdown-it-py==4.3.0
+numpy==2.5.5
 onnxruntime-windowsml==1.30.1.202610302006
-onnxruntime==1.30.0
+onnxruntime==1.32.0
 openpyxl==3.1.5
-Pillow==12.3.0
-psycopg==3.3.4
-pydantic==2.13.4
-pypdf==6.18.1
-pypdfium2==5.13.0
+Pillow==13.0.0
+psycopg==3.3.9
+pydantic==2.14.4
+pypdf==7.2.0
+pypdfium2==5.15.2
 python-docx==1.2.0
-python-multipart==0.0.32
+python-multipart==0.0.34
 python-pptx==1.0.2
-tokenizers==0.23.2
-uvicorn==0.52.4
+tokenizers==0.23.3
+uvicorn==0.54.0
 
 # Optional extras, pinned too so `.[dev]`, `.[desktop]`, `.[parity]`
 # resolve identically everywhere.
 lxml-stubs==0.5.1
-mypy==2.3.1
+mypy==2.4.1
 pyinstaller==6.22.3
-pytest==9.1.1
-ruff==0.16.3
-sentence-transformers==6.1.0
-types-openpyxl==3.1.5.20260827
+pytest==9.2.0
+ruff==0.17.6
+sentence-transformers==6.3.0
+types-openpyxl==3.1.5.20261122
