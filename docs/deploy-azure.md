@@ -153,7 +153,7 @@ Web app **Settings → Custom domains → Add custom domain**:
 
 ## 6. Set a budget alert
 
-**Cost Management → Budgets → Add**: a monthly budget of about $30 with an
+**Cost Management → Budgets → Add**: a monthly budget of about $15 with an
 email alert at 80%. Credits run out quietly otherwise.
 
 ## Known gaps before inviting other people
