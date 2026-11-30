@@ -25,6 +25,22 @@ once, starts the worker (restarting it if it exits), then runs the API.
 push to `main` that touches the web edition; desktop-only changes don't
 trigger it.
 
+## Quick setup: one script in Cloud Shell
+
+`scripts/azure_setup.sh` does steps 1 to 4 and prints the DNS records for
+step 5. In the Azure portal, open Cloud Shell (the `>_` icon, Bash), then:
+
+```bash
+git clone https://github.com/RileyK05/Stacks && cd Stacks
+DOMAIN=stacks.example.com bash scripts/azure_setup.sh
+```
+
+Use your own domain. It creates the database, the web app and their
+settings, and sets the GitHub secret and variable if you sign in to `gh`
+when it asks. Add the DNS records it prints, then finish with
+`DOMAIN=stacks.example.com bash scripts/azure_setup.sh domain`. The sections
+below are the same steps by hand.
+
 ## 1. Create the database
 
 Portal: **Create a resource → Azure Database for PostgreSQL → Flexible server**.
