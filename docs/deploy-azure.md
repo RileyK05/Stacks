@@ -31,16 +31,27 @@ Portal: **Create a resource → Azure Database for PostgreSQL → Flexible serve
 2. Pick the newest PostgreSQL version offered, and one region you'll use for
    everything.
 3. Authentication: PostgreSQL authentication. Choose an admin user name and a
-   strong password. Azure's admin is not a superuser, so the app's row-level
-   security holds.
+   strong password.
 4. Networking: **Public access**, and tick **Allow public access from any
    Azure service within Azure to this server**. Add no other rules.
-5. After it's created: **Databases → Add**, name it `stacks`.
+5. After it's created, open **Connect** (or Cloud Shell with `psql`), sign in
+   as the admin, and give the app its own role and database:
+
+   ```sql
+   CREATE ROLE stacks_app LOGIN PASSWORD 'choose-a-strong-password';
+   GRANT stacks_app TO CURRENT_USER;
+   CREATE DATABASE stacks OWNER stacks_app;
+   ```
+
+   Why a separate role: accounts are kept apart by row-level security, and a
+   role that can bypass it (a superuser, or one with `BYPASSRLS`) would see
+   every account's rows. A role you create like this has neither. The app
+   connects as `stacks_app` and owns the tables it creates.
 
 Your connection string (for step 3), with your values in place of the
 capitals:
 
-`postgresql://ADMIN_USER:PASSWORD@SERVER_NAME.postgres.database.azure.com:5432/stacks?sslmode=require` <!-- scan-secrets: allow (a template, not a credential) -->
+`postgresql://stacks_app:PASSWORD@SERVER_NAME.postgres.database.azure.com:5432/stacks?sslmode=require` <!-- scan-secrets: allow (a template, not a credential) -->
 
 If the password has characters like `@`, `:`, `/` or `#`, URL-encode them
 (`@` becomes `%40`), or pick a password without them.
