@@ -123,7 +123,9 @@ say "GitHub deploy secret and variable for $REPO"
 if command -v gh >/dev/null && { gh auth status >/dev/null 2>&1 || gh auth login --hostname github.com --git-protocol https --web; }; then
   gh secret set AZURE_WEBAPP_PUBLISH_PROFILE -R "$REPO" < "$PROFILE"
   gh variable set AZURE_WEBAPP_NAME -R "$REPO" --body "$NAME"
-  echo "Set. The next push to main that touches the web edition deploys it."
+  gh workflow run deploy-web-azure.yml -R "$REPO" --ref main \
+    && echo "Deploy started: see the Actions tab. Later pushes to main deploy by themselves." \
+    || echo "Start the first deploy from Actions > Deploy web (Azure) > Run workflow."
 else
   echo "gh isn't available here. In GitHub: Settings > Secrets and variables > Actions:"
   echo "  secret   AZURE_WEBAPP_PUBLISH_PROFILE = the contents of $PROFILE"
