@@ -659,6 +659,7 @@ def test_upgrade_keeps_capability_history_and_only_valid_method_associations(
         "034",
         "035",
         "036",
+        "037",
     ]
     with connection() as conn:
         observations = inspection.rows(conn, "observations", course_id=course.course_id)

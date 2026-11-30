@@ -197,6 +197,7 @@ class InProcessJobs:
 
     def services(self) -> list[Service]:
         from src.backend.common import backups, maintenance, provider
+        from src.backend.editions.desktop import account
         from src.backend.ingest import worker
         from src.backend.runtime import supervisor
 
@@ -206,12 +207,15 @@ class InProcessJobs:
             worker.run_forever,
             supervisor.run_forever,
             provider.release_encoders_forever,
+            account.run_forever,
         ]
 
 
 def run_migrations() -> None:
     from src.backend.common.migrate import migrate
+    from src.backend.editions.desktop import account
 
+    account.install()
     applied = migrate()
     if applied:
         logger.info("applied migrations: %s", ", ".join(applied))

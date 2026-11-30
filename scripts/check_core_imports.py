@@ -31,6 +31,7 @@ CORE_PACKAGES = (
     "assistant",
     "memory",
     "evals",
+    "sync",
 )
 
 FORBIDDEN_MODULES = {

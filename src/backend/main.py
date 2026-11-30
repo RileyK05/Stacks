@@ -135,6 +135,11 @@ def create_app() -> FastAPI:
         expose_headers=["X-Page-Count", "Content-Disposition"],
         max_age=600,
     )
+    # The browser returns here after approving a desktop sign-in (phase 7).
+    # Outside /api: it carries no app token, only the sign-in's own state.
+    from src.backend.editions.desktop.account_api import callback_router
+
+    app.include_router(callback_router)
     app.mount("/api", create_api())
     return app
 

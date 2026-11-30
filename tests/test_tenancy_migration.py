@@ -145,7 +145,7 @@ def test_upgrade_keeps_every_row_and_gives_it_the_local_owner(
     finally:
         conn.close()
 
-    assert migrations.migrate(path) == ["036"]
+    assert migrations.migrate(path) == ["036", "037"]
 
     conn = connect(path)
     try:

@@ -52,6 +52,7 @@ def desktop_routers() -> list[APIRouter]:
         study,
         tutor,
     )
+    from src.backend.editions.desktop import account_api
 
     return [
         courses.router,
@@ -77,6 +78,7 @@ def desktop_routers() -> list[APIRouter]:
         mind_maps.router,
         office_setup.router,
         browser.router,
+        account_api.router,
     ]
 
 

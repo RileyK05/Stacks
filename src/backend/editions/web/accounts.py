@@ -445,3 +445,88 @@ def account(account_id: UUID) -> Account | None:
 
 def _web_actor(account_id: UUID) -> Actor:
     return Actor(owner_id=account_id, edition="web", authenticated_by="session")
+
+
+# --- desktop sign-in (phase 7) ---------------------------------------------------
+#
+# Authorization code with PKCE through a loopback redirect (RFC 8252). The
+# desktop opens the web sign-in page with a challenge and its loopback
+# address; the signed-in browser approves, the page sends the browser to the
+# loopback with a one-time code, and the desktop trades the code plus the
+# challenge's verifier for tokens. The code is useless without the verifier,
+# which never leaves the desktop.
+
+DESKTOP_CODE_MINUTES = 5
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "[::1]"}
+
+
+def is_loopback_redirect(uri: str) -> bool:
+    from urllib.parse import urlsplit
+
+    try:
+        parts = urlsplit(uri)
+        port = parts.port
+    except ValueError:
+        return False
+    return (
+        parts.scheme == "http"
+        and parts.hostname is not None
+        and (parts.netloc.rsplit(":", 1)[0] in _LOOPBACK_HOSTS)
+        and port is not None
+        and not parts.username
+        and not parts.password
+        and not parts.fragment
+    )
+
+
+def _challenge_of(verifier: str) -> str:
+    import base64
+
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+
+
+def issue_desktop_code(account_id: UUID, code_challenge: str, redirect_uri: str) -> str:
+    if not is_loopback_redirect(redirect_uri):
+        raise AuthError("the desktop must sign in through its own loopback address")
+    code = secrets.token_urlsafe(32)
+    with system_scope(), connection() as conn:
+        conn.execute(
+            "INSERT INTO desktop_auth_codes (code_hash, account_id, code_challenge,"
+            " redirect_uri, expires_at) VALUES (:h, :a, :c, :r, :e)",
+            {
+                "h": _digest(code),
+                "a": account_id,
+                "c": code_challenge,
+                "r": redirect_uri,
+                "e": _now() + timedelta(minutes=DESKTOP_CODE_MINUTES),
+            },
+        )
+        conn.commit()
+    return code
+
+
+def redeem_desktop_code(code: str, code_verifier: str, redirect_uri: str) -> Session:
+    """Trade a code for a desktop session. The code works once, whatever
+    the outcome, and only with its own verifier and redirect."""
+    with system_scope(), connection() as conn:
+        row = conn.execute(
+            "DELETE FROM desktop_auth_codes WHERE code_hash = :h"
+            " RETURNING account_id, code_challenge, redirect_uri, expires_at",
+            {"h": _digest(code)},
+        ).fetchone()
+        conn.commit()
+        if (
+            row is None
+            or row["expires_at"] < _now()
+            or row["redirect_uri"] != redirect_uri
+            or not secrets.compare_digest(
+                _challenge_of(code_verifier), row["code_challenge"]
+            )
+        ):
+            raise AuthError(
+                "sign-in expired or didn't match; try again from the desktop"
+            )
+        session = _session(conn, row["account_id"], "desktop", uuid4())
+        conn.commit()
+    return session

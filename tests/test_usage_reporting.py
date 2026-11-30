@@ -201,6 +201,7 @@ def test_upgrade_preserves_historical_counts_with_unknown_reporting_status(
         "034",
         "035",
         "036",
+        "037",
     ]
     monkeypatch.setenv("DATABASE_PATH", str(path))
     entries = usage_repo.ledger_page()

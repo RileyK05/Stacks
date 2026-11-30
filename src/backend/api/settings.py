@@ -150,6 +150,15 @@ class UsageView(BaseModel):
     recent: list[UsageLedgerEntry]
 
 
+def _has_key(connection: Connection, wants_key: bool) -> bool:
+    if connection.preset == providers.STACKS_ACCOUNT:
+        # Signed in is enough: asking for a token here could mean a network
+        # round trip on every settings load.
+        hook = providers.ACCOUNT.base_url
+        return bool(hook and hook())
+    return providers.has_key(connection) if wants_key else False
+
+
 def _connection_view(connection: Connection) -> ConnectionView:
     preset = providers.load_models_config().presets[connection.preset]
     wants_key = preset.requires_key or preset.accepts_key
@@ -163,7 +172,7 @@ def _connection_view(connection: Connection) -> ConnectionView:
         effective_default_model=connection.default_model or preset.default_model,
         requires_key=preset.requires_key,
         accepts_key=preset.accepts_key,
-        has_key=providers.has_key(connection) if wants_key else False,
+        has_key=_has_key(connection, wants_key),
         disclosure=preset.disclosure,
         is_local=connection.preset == providers.LOCAL,
         builtin=connection.id == providers.LOCAL,

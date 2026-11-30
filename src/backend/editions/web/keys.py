@@ -35,7 +35,11 @@ def _known_preset(preset: str) -> None:
     from src.backend.common import providers
 
     presets = providers.load_models_config().presets
-    if preset not in presets or preset == "local" or not presets[preset].requires_key:
+    if (
+        preset not in presets
+        or preset in ("local", "stacks_account")
+        or not presets[preset].requires_key
+    ):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "unknown provider")
 
 

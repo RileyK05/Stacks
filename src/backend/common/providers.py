@@ -61,6 +61,20 @@ from src.backend.common.toml_cache import load_toml
 
 DEFAULT_MODELS_PATH = PROJECT_ROOT / "configs" / "models.toml"
 LOCAL = "local"
+# The "Stacks account" preset: Stacks credits through the web proxy, with the
+# signed-in account's short-lived token as the key (phase 7). The desktop
+# edition registers where the server is and how to get a current token;
+# without a signed-in account the preset resolves to nothing.
+STACKS_ACCOUNT = "stacks_account"
+
+
+@dataclass
+class AccountHooks:
+    base_url: Any = None  # () -> str | None
+    token: Any = None  # () -> str | None
+
+
+ACCOUNT = AccountHooks()
 _CONNECTIONS_KEY = "provider.connections"
 _SLUG = re.compile(r"[^a-z0-9]+")
 CONNECTION_ID_MAX = 40
@@ -353,6 +367,8 @@ def remove_connection(connection_id: str) -> None:
 def api_key_for(connection: Connection) -> str | None:
     """The connection's key: the keychain entry, else the preset's
     development environment variables (`key_env`)."""
+    if connection.preset == STACKS_ACCOUNT:
+        return ACCOUNT.token() if ACCOUNT.token else None
     stored = ports.secrets().get(connection.id)
     if stored:
         return stored
@@ -423,6 +439,8 @@ def resolve_choice(choice: ProviderChoice) -> ResolvedProvider | None:
     if preset is None:
         return None
     base_url = choice.base_url or connection.base_url or preset.base_url
+    if preset.name == STACKS_ACCOUNT:
+        base_url = ACCOUNT.base_url() if ACCOUNT.base_url else ""
     model = choice.model or connection.default_model or preset.default_model
     if not base_url or not model:
         return None

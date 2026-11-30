@@ -254,3 +254,56 @@ def me(request: Request) -> Me:
         tier=found.tier,
         email_verified=found.email_verified,
     )
+
+
+# --- desktop sign-in (phase 7) -------------------------------------------------
+
+
+class DesktopAuthorize(BaseModel):
+    code_challenge: str = Field(
+        min_length=43, max_length=128, pattern=r"^[A-Za-z0-9_-]+$"
+    )
+    redirect_uri: str = Field(min_length=10, max_length=300)
+
+
+class DesktopCode(BaseModel):
+    code: str
+
+
+class DesktopToken(BaseModel):
+    code: str = Field(min_length=10, max_length=200)
+    code_verifier: str = Field(
+        min_length=43, max_length=128, pattern=r"^[A-Za-z0-9._~-]+$"
+    )
+    redirect_uri: str = Field(min_length=10, max_length=300)
+
+
+@router.post(
+    "/desktop/authorize",
+    response_model=DesktopCode,
+    dependencies=[Depends(csrf_guard), Depends(_rate)],
+)
+def desktop_authorize(payload: DesktopAuthorize, request: Request) -> DesktopCode:
+    """The signed-in browser approves a desktop. Only a loopback redirect is
+    accepted, so a code can't be sent to another site."""
+    actor = web_actor(request)
+    try:
+        code = accounts.issue_desktop_code(
+            actor.owner_id, payload.code_challenge, payload.redirect_uri
+        )
+    except accounts.AuthError as err:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(err)) from err
+    return DesktopCode(code=code)
+
+
+@router.post(
+    "/desktop/token", response_model=SessionView, dependencies=[Depends(_rate)]
+)
+def desktop_token(payload: DesktopToken) -> SessionView:
+    try:
+        session = accounts.redeem_desktop_code(
+            payload.code, payload.code_verifier, payload.redirect_uri
+        )
+    except accounts.AuthError as err:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(err)) from err
+    return _view(session, desktop=True)

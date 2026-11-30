@@ -23,7 +23,15 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from src.backend import ports
 from src.backend.editions.desktop.adapters import LocalBlobStore
-from src.backend.editions.web import auth_api, keys, logs, metering, proxy, spa
+from src.backend.editions.web import (
+    auth_api,
+    keys,
+    logs,
+    metering,
+    proxy,
+    spa,
+    sync_api,
+)
 from src.backend.editions.web.config import (
     database_dsn,
     platform_key,
@@ -104,7 +112,13 @@ def account_usage() -> dict[str, Any]:
 
 
 def web_routers() -> list[APIRouter]:
-    return [*shared_routers(), account_router, keys.router, proxy.router]
+    return [
+        *shared_routers(),
+        account_router,
+        keys.router,
+        proxy.router,
+        sync_api.router,
+    ]
 
 
 class PlatformSecrets:
@@ -152,6 +166,38 @@ def web_edition(dsn: str) -> Edition:
 
 def _migrate(dsn: str) -> None:
     migrate_postgres(dsn)
+    _enable_hub_log(dsn)
+
+
+def _enable_hub_log(dsn: str) -> None:
+    """The hub logs every change to synced tables, whoever makes it, so
+    desktops can pull them (phase 7). The same triggers stay off on a
+    desktop until it links.
+
+    Rows written before logging was on aren't in the log, so the first time
+    it turns on, every existing synced row is logged once as an insert (in
+    the system scope: row-level security would hide other accounts' rows).
+    """
+    import psycopg
+    from src.backend.sync import tables
+
+    with psycopg.connect(dsn, autocommit=False) as conn:
+        inserted = conn.execute(
+            "INSERT INTO app_settings (key, value) VALUES ('sync.linked', '\"hub\"')"
+            " ON CONFLICT (key) DO NOTHING"
+        ).rowcount
+        if inserted:
+            conn.execute("SELECT set_config('stacks.system', 'on', true)")
+            for table in tables.ORDER:
+                keys = ", ".join(f'"{k}"' for k in tables.KEYS[table])
+                conn.execute(
+                    "INSERT INTO change_log"
+                    " (table_name, row_key, op, owner_id, device_id)"
+                    f" SELECT %s, jsonb_build_array({keys}), 'insert', owner_id,"
+                    f" 'server' FROM \"{table}\"{tables.BACKFILL_ORDER.get(table, '')}",
+                    (table,),
+                )
+        conn.commit()
 
 
 def _storage_limit(request: Request, err: metering.StorageLimitError) -> JSONResponse:
