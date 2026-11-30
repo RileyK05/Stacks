@@ -6,6 +6,14 @@ All notable changes to Stacks. Versions follow [semantic versioning](https://sem
 ## Unreleased
 
 ### Added
+- A web edition over the same core (in development): accounts with email
+  confirmation and password reset, plan-based Stacks credits with weekly
+  budgets and a global circuit breaker, own provider keys, cloud storage
+  caps, and a browser app (`apps/web`) served by the web API.
+- Optional Stacks account on the desktop (Settings → Stacks account): sign in
+  through the browser, choose courses to sync with the web app and other
+  computers (all off by default), and use your plan's credits through the
+  "Stacks account" model preset. Without an account nothing changes.
 - A library overview (`GET /overview`), cross-course search (`GET /search`),
   a `/search` results page, and a Ctrl K command palette. Search covers course
   names, source filenames and types, exact passages inside indexed files, chat

@@ -131,6 +131,7 @@ apps/            # npm workspaces (root package.json + one root package-lock.jso
   desktop/         # SvelteKit + TS SPA; full library + optional companion
     src-tauri/     # Tauri shell: primary library, on-demand companion, backend
   web/             # SvelteKit + TS SPA for the hosted edition; built static, served at /
+src/backend/sync/ # core: what syncs (tables.py), the engine, linking, one desktop round
 packages/        # shared frontend packages (npm workspaces; never import an app or Tauri)
   ui/              # @stacks/ui: presentational components + tokens.css
   content/         # @stacks/content: sanitize/render model output, DocEditor
@@ -185,6 +186,16 @@ frontend are separate codebases; frontend talks to backend only via its API.
     (`pytestmark = pytest.mark.usefixtures("dialect")`).
   - The Postgres half needs `STACKS_TEST_PG_DSN` for a non-superuser role
     (set in `.env` locally).
+- **Sync (`system.md` § "Sync and desktop sign-in"):**
+  - **New tables must be classified.** A new table that a sync trigger
+    logs must be added to `sync/tables.py` (key, order, parent, or
+    device-only). `tests/test_sync.py` fails until it is.
+  - **Device-local values stay out of sync.** A value that only means
+    something on one device (a file path, a rowid) goes in
+    `LOCAL_COLUMNS`.
+  - **Never trust pushed data.** The hub never takes an owner, a column
+    name or a table name from a push without checking it against the actor
+    and the live schema.
 - **Background work (`system.md` § "The web edition"):** a loop that spans
   owners enters `ports.actor.system_scope()` only to find its work, then
   binds the job's owner (`bind`) to do it.

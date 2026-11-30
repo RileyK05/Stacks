@@ -157,6 +157,98 @@ Raw SQL lives in `src/backend/common/queries/`; append-only migrations live in
     device's unsent state.
   - A re-inserted key clears its tombstone.
 
+### Sync and desktop sign-in (phase 7)
+
+The web database is the hub and each desktop a spoke with its full SQLite
+copy (`src/backend/sync/`, a core package: it reaches the database only
+through ports).
+
+**Desktop sign-in** (`editions/desktop/account.py`,
+`editions/web/accounts.py`) uses an authorization code with PKCE through a
+loopback redirect (RFC 8252).
+1. Settings → Stacks account opens `{server}/desktop-signin` with a
+   challenge, a random state, and the desktop backend's own
+   `/auth/callback`.
+2. The signed-in browser approves (`POST /api/auth/desktop/authorize`,
+   which takes the CSRF token, accepts loopback redirects only, and issues a
+   5-minute, single-use, hashed code).
+3. The callback, which is outside `/api` and carries no app token, accepts
+   only a state this backend issued. It trades code plus verifier for a
+   desktop session (`/api/auth/desktop/token`; a failed try burns the
+   code).
+4. The refresh token goes to the OS keyring. The access token is kept in
+   memory only.
+
+Sign-out revokes the session on the server, deletes the keyring entry and
+unlinks. `STACKS_SERVER_URL` sets the server; the default is the local dev
+server on :8001.
+
+**Linking** (`sync/linking.py`) runs in one transaction:
+- every local row is re-owned to the account id;
+- `identity.local_owner_id` becomes the account id;
+- the desktop gets a fresh device id, because a copied data folder would
+  otherwise share one;
+- `sync.linked` turns the change-log triggers on.
+
+It's the same for a new account and for one with web data: rows are keyed
+by UUIDs and merge on the next pull. Sync state lives in `app_settings`:
+cursors, cloud courses (DE-04: none until switched on), and courses kept
+local and why.
+
+**The round** (`sync/client.py`) is push, then pull:
+- **Push.** The change log since the last acknowledged sequence goes up,
+  compacted to one change per row (first position, latest state), only for
+  cloud courses. A course switched on is snapshotted into the log first.
+- **Pull.** The hub's change log since the server cursor comes down, except
+  this device's own changes. It's applied with `sync.linked` lifted inside
+  the transaction (no echo) and foreign keys deferred.
+
+Files move once each:
+- `PUT /api/sync/blobs/{id}`, whose bytes must match the source's hash;
+- `GET` for files added elsewhere.
+
+`sources.uri`, `stored_encoding` and `chunks.chunk_rowid` are device-local
+and never travel. Chunks are logged by `chunk_id` (migration 037).
+
+**The hub** (`editions/web/sync_api.py`, `sync/engine.apply_push`):
+- **Always logs.** The hub logs every synced change from any source (web
+  edits too). The first time logging turns on, existing rows are logged
+  once.
+- **Records the origin.** A push records the sending device and the
+  change's own clock (`stacks.device`, `stacks.clock`, migration 037).
+- **Batches are idempotent** (`sync_batches`).
+- **Rule 14 (ownership).** Before writing anything, the hub checks in the
+  system scope that:
+  - every pushed key that exists belongs to the actor;
+  - every foreign key points at the actor's rows (or earlier in the batch);
+  - every `course_id` is the actor's.
+  One failure rejects the whole batch (403, worded the same whether a row
+  exists elsewhere or not).
+- **Writes** go through in the actor's scope with `owner_id` forced, and
+  only columns from the live schema are written.
+- **Storage caps.** Over a storage cap the hub answers 413. The desktop
+  keeps that course local, records why, and sends the rest.
+
+**Conflicts:**
+- **UUID-keyed rows** merge as a union.
+- **Artifact versions** are immutable. A second device's same-numbered
+  version is renumbered by the hub and sent back to both, so both versions
+  survive.
+- **Everything else** is last-writer-wins per row by the change's clock,
+  ties broken by device id.
+- **A pull never overwrites** a newer local change that hasn't been
+  pushed.
+- **Deletes** travel and cascade.
+
+The account-level assistant threads and core-method observations stay on
+the device in V1.
+
+**"Stacks account" preset** (`configs/models.toml`): Stacks credits through
+`/api/proxy/v1`, keyed by the account's current access token
+(`providers.ACCOUNT` hooks, set by the desktop edition). It resolves only
+while signed in. The proxy's 429 over budget falls back to the local model
+like any rate limit.
+
 ### Postgres (the web edition's database, phase 3)
 
 `editions/web/postgres.py` puts Postgres behind the same `Database` port.

@@ -119,6 +119,21 @@ GitHub Actions runs these gates on every push and pull request. A release uses
 (Windows) and Release (macOS, Linux). Each builds its installers on its own OS
 and attaches them to one draft release for review.
 
+### The web edition and accounts (in development)
+
+Stacks also runs as a hosted web app over the same core, with optional
+accounts that a desktop can sign in to and sync chosen courses with. Locally
+(needs PostgreSQL and `STACKS_PG_DSN` in `.env`):
+
+```powershell
+npm run build --workspace stacks-web
+.venv/Scripts/python -m scripts.serve_web
+```
+
+Then open http://127.0.0.1:8001. See [apps/web/README.md](apps/web/README.md)
+and `docs/system.md` ("The web edition", "Sync and desktop sign-in"). The
+desktop app works exactly as before without an account.
+
 ## Documentation
 
 - [docs/project.md](docs/project.md): product scope and milestones
@@ -128,6 +143,7 @@ and attaches them to one draft release for review.
 - [docs/notes.md](docs/notes.md): append-only implementation history
 - [docs/AGENTS.md](docs/AGENTS.md): contributor contract
 - [apps/desktop/README.md](apps/desktop/README.md): frontend and Tauri shell
+- [apps/web/README.md](apps/web/README.md): the hosted web app
 
 ## License
 

@@ -5197,3 +5197,38 @@ the synced classes. Lessons worth keeping:
 
   A real answer needs `STACKS_PLATFORM_ANTHROPIC_KEY` and is left for the
   manual pass.
+
+### 2026-11-29 — Desktop sign-in and sync (phase 7)
+
+- **A copied database copies its device id.** Both test desktops started
+  from the same migrated template, so each pull skipped the other's
+  changes as "its own". A restored backup on a second machine would do the
+  same. Linking now issues a fresh device id.
+- **The hub needs its history too.** A desktop linking to an account whose
+  web data predates hub logging pulled nothing. The first time the hub
+  turns logging on, every existing synced row is logged once, parents
+  first, so a page never holds a child without its parent.
+- **A rowid is not an identity across devices.** chunks were logged by
+  `chunk_rowid`, which each database assigns on its own. Migration 037 logs
+  them by `chunk_id`.
+- **Server time is the wrong clock for last-writer-wins.** If the hub stamped
+  changes when it applied them, sync order would decide conflicts. A push
+  sets the change's own clock for its transaction.
+- **Ownership checks need the system scope, writes don't.** Under
+  row-level security another account's row is invisible, so a pushed key
+  that collides with it would look new. The checks read in the system
+  scope; the writes happen in the actor's scope, so RLS checks them again.
+- **Checked live** with a desktop backend on a throwaway data folder and
+  the local web server:
+  - the browser approval page and the loopback callback complete;
+  - a desktop course appears on the web;
+  - the web course arrives on the desktop with its index, and full-text
+    search finds it there;
+  - sign-out removes the keyring entry and keeps local data.
+- **A fixture that swaps the process-wide edition must restore it on
+  failure too.** When the sync fixture's setup failed, the web edition
+  stayed active, and later SQLite tests failed with Postgres RLS errors far
+  from the cause. The route-generated cross-tenant suite also caught a new
+  route that answered 409 instead of 404 for another owner's course: check
+  the owner before anything else.
+

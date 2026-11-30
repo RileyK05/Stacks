@@ -156,6 +156,19 @@ sign-in.
 **V1 default (2026-11-29):** off for every course, with a one-time offer
 at first sign-in to choose which existing courses to sync.
 
+**V1 as built (phase 7):** the offer is a one-time note on Settings →
+Stacks account above the course list. A course arriving from the hub is
+cloud-synced by definition. Two simplifications against the plan's conflict
+rules, to revisit after V1:
+- last-writer-wins is per **row**, not per field, because the change log
+  records which row changed, not which column;
+- the clock is the device's wall-clock change time with the device id as a
+  tie-break, not a true hybrid logical clock, so a device whose clock is
+  far off can win or lose ties it shouldn't.
+
+Also, account-level assistant threads and core-method observations stay on
+the device: the per-course toggle can't scope them.
+
 ## DE-05 — Web rendering and hosting shape
 
 **Recommendation:** a static SvelteKit SPA served same-origin by the API
