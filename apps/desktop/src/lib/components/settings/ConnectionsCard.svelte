@@ -23,7 +23,11 @@
   let { presets, connections, onchanged }: Props = $props();
 
   /** Where to get a key, per preset — shown when adding or editing. */
+  // The Stacks account preset's key is the signed-in account's own token.
+  const ACCOUNT_PRESET = 'stacks_account';
   const help: Record<string, string> = {
+    stacks_account:
+      'Uses your plan’s credits through your Stacks account: sign in under Stacks account below. No key to paste.',
     openai: 'Create a key at platform.openai.com → API keys, and set a monthly limit under Billing.',
     anthropic: 'Create a key at console.anthropic.com → API keys.',
     google: 'Create a key at aistudio.google.com → Get API key.',
@@ -234,7 +238,9 @@
                   {connection.name}
                   <span class="text-xs font-normal text-subtle">{presetOf(connection)?.label}</span>
                   {#if !connection.disclosure}<Badge tone="success">On this computer</Badge>{/if}
-                  {#if connection.requires_key && !connection.has_key}
+                  {#if connection.preset === ACCOUNT_PRESET}
+                    {#if connection.has_key}<Badge tone="success" dot>Signed in</Badge>{:else}<Badge tone="warning" dot>Sign in to use</Badge>{/if}
+                  {:else if connection.requires_key && !connection.has_key}
                     <Badge tone="warning" dot>Needs a key</Badge>
                   {:else if connection.has_key}
                     <Badge tone="neutral" icon="key">Key saved</Badge>
@@ -301,7 +307,7 @@
                 {#if needsUrl(connection.preset)}
                   <TextInput label="Server URL" placeholder={presetOf(connection)?.base_url} bind:value={edit.baseUrl} />
                 {/if}
-                {#if connection.requires_key || connection.accepts_key}
+                {#if (connection.requires_key || connection.accepts_key) && connection.preset !== ACCOUNT_PRESET}
                   <div class="flex flex-col gap-1.5">
                     <TextInput
                       label="API key"
@@ -346,7 +352,7 @@
           {#if needsUrl(preset.name)}
             <TextInput label="Server URL" placeholder={preset.base_url || 'http://127.0.0.1:8000/v1'} bind:value={form.baseUrl} />
           {/if}
-          {#if preset.requires_key || preset.accepts_key}
+          {#if (preset.requires_key || preset.accepts_key) && preset.name !== ACCOUNT_PRESET}
             <TextInput label="API key" type="password" autocomplete="off" placeholder="Paste your key" bind:value={form.key} />
           {/if}
         </div>
