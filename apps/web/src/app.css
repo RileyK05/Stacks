@@ -1,0 +1,123 @@
+@import 'tailwindcss';
+/* Design tokens and shared component styles (packages/ui). */
+@import '@stacks/ui/tokens.css';
+@plugin '@tailwindcss/typography';
+@custom-variant dark (&:where(.dark, .dark *));
+/* Tailwind scans the app; the shared packages' sources too, so their
+   classes are generated. */
+@source '../../../packages/ui/src';
+@source '../../../packages/content/src';
+
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+html {
+  background-color: var(--bg);
+  color: var(--fg);
+  color-scheme: light;
+}
+
+html.dark {
+  color-scheme: dark;
+}
+
+body {
+  font-family: 'Inter Variable', ui-sans-serif, system-ui, sans-serif;
+  font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+::selection {
+  background: var(--accent-soft);
+  color: var(--fg);
+}
+
+/* Consistent focus ring across interactive elements. In the base layer so
+   fields with their own focus ring (focus:outline-none) can opt out. */
+@layer base {
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+
+/* The library hero: a soft accent wash and a fading dot grid. */
+.library-hero {
+  background:
+    radial-gradient(120% 100% at 0% 0%, color-mix(in oklab, var(--accent-soft) 85%, transparent) 0%, transparent 55%),
+    radial-gradient(90% 90% at 100% 100%, color-mix(in oklab, var(--warning-soft) 55%, transparent) 0%, transparent 58%),
+    var(--surface);
+}
+.library-hero::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image: radial-gradient(color-mix(in oklab, var(--line-strong) 60%, transparent) 1px, transparent 1px);
+  background-size: 15px 15px;
+  opacity: 0.45;
+  -webkit-mask-image: linear-gradient(112deg, black, transparent 58%);
+  mask-image: linear-gradient(112deg, black, transparent 58%);
+}
+
+/* Model-rendered prose follows the tokens instead of prose-invert. */
+.prose {
+  --tw-prose-body: var(--fg-soft);
+  --tw-prose-headings: var(--fg);
+  --tw-prose-lead: var(--muted);
+  --tw-prose-links: var(--accent-text);
+  --tw-prose-bold: var(--fg);
+  --tw-prose-counters: var(--subtle);
+  --tw-prose-bullets: var(--line-strong);
+  --tw-prose-hr: var(--line);
+  --tw-prose-quotes: var(--fg);
+  --tw-prose-quote-borders: var(--accent-line);
+  --tw-prose-captions: var(--muted);
+  --tw-prose-kbd: var(--fg);
+  --tw-prose-code: var(--fg);
+  --tw-prose-pre-code: oklch(0.9 0.005 85);
+  --tw-prose-pre-bg: oklch(0.2 0.006 70);
+  --tw-prose-th-borders: var(--line-strong);
+  --tw-prose-td-borders: var(--line);
+}
+.prose :where(code):not(:where(pre *)) {
+  border-radius: 0.3rem;
+  background: var(--surface-2);
+  padding: 0.1rem 0.3rem;
+  font-weight: 500;
+}
+.prose :where(code):not(:where(pre *))::before,
+.prose :where(code):not(:where(pre *))::after {
+  content: none;
+}
+.prose :where(h1, h2, h3) {
+  font-family: 'Fraunces Variable', ui-serif, Georgia, serif;
+  font-weight: 550;
+  letter-spacing: -0.01em;
+}
+.prose .katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+}
