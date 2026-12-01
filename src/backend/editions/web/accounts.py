@@ -22,6 +22,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import math
 import secrets
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -274,6 +275,73 @@ def register(email: str, password: str, *, verify_url: str) -> None:
         f"The link works once and expires in {hours} hours. If you didn't sign up,"
         " you can ignore this email.\n",
     )
+
+
+class AlreadyVerifiedError(AuthError):
+    """The account's email is already confirmed."""
+
+
+class ResendTooSoonError(AuthError):
+    """A confirmation email went out moments ago."""
+
+
+def resend_verification(account_id: UUID, *, verify_url: str) -> None:
+    """Mail a fresh confirmation link to a signed-in account that hasn't
+    confirmed its email. The first link expires, and mail gets lost; without
+    this the account could never use Stacks credits.
+
+    Links sent earlier stop working, so only the newest email counts. One
+    email per `verification_resend_seconds`, so the button can't flood an
+    inbox."""
+    config = load_auth()
+    wait = timedelta(seconds=config.rate_limits.verification_resend_seconds)
+    with system_scope(), connection() as conn:
+        row = conn.execute(
+            "SELECT email, email_verified_at FROM accounts WHERE account_id = :id"
+            " FOR NO KEY UPDATE",
+            {"id": account_id},
+        ).fetchone()
+        if row is None:
+            raise AuthError("sign in")
+        if row["email_verified_at"] is not None:
+            raise AlreadyVerifiedError("your email is already confirmed")
+        latest = conn.execute(
+            "SELECT max(created_at) AS sent_at FROM auth_tokens"
+            " WHERE account_id = :id AND kind = :kind",
+            {"id": account_id, "kind": VERIFY_EMAIL},
+        ).fetchone()
+        if latest["sent_at"] is not None and latest["sent_at"] > _now() - wait:
+            left = latest["sent_at"] + wait - _now()
+            raise ResendTooSoonError(
+                "a confirmation email was just sent; check your inbox, then try"
+                f" again in {_wait_text(left)}"
+            )
+        conn.execute(
+            "DELETE FROM auth_tokens WHERE account_id = :id AND kind = :kind",
+            {"id": account_id, "kind": VERIFY_EMAIL},
+        )
+        token = _issue(
+            conn,
+            account_id,
+            VERIFY_EMAIL,
+            timedelta(hours=config.tokens.verify_email_hours),
+        )
+        email = row["email"]
+        conn.commit()
+    send_mail(
+        email,
+        "Confirm your Stacks email",
+        f"Confirm your email to start using Stacks:\n\n{verify_url}?token={token}\n\n"
+        f"The link works once and expires in {config.tokens.verify_email_hours}"
+        " hours. Links from earlier emails no longer work.\n",
+    )
+
+
+def _wait_text(left: timedelta) -> str:
+    seconds = max(1, math.ceil(left.total_seconds()))
+    if seconds < 90:
+        return f"{seconds} seconds" if seconds != 1 else "1 second"
+    return f"{math.ceil(seconds / 60)} minutes"
 
 
 def _seed_identity(account_id: UUID) -> None:

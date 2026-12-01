@@ -8,7 +8,8 @@ behind the CSRF guard and the signed-in actor). Phase 5b adds the web app's
 static build at `/`. Desktop-only routers (Office, the browser companion,
 the local runtime, local backups and data folders, device settings, Canvas
 session sync, the desktop companion) are never imported here, so no flag can
-mount them (security rule 8). Ingestion runs in the worker process
+mount them (security rule 8). The desktop's `.course` export has a web twin
+that answers with a download (`data_api.py`). Ingestion runs in the worker process
 (`editions/web/worker.py`), not here.
 """
 
@@ -25,6 +26,7 @@ from src.backend import ports
 from src.backend.editions.desktop.adapters import LocalBlobStore
 from src.backend.editions.web import (
     auth_api,
+    data_api,
     keys,
     logs,
     metering,
@@ -115,6 +117,7 @@ def web_routers() -> list[APIRouter]:
     return [
         *shared_routers(),
         account_router,
+        data_api.router,
         keys.router,
         proxy.router,
         sync_api.router,

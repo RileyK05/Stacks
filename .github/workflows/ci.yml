@@ -122,6 +122,48 @@ jobs:
       - name: Postgres half of the dual-dialect suite
         run: python -m pytest -q -k postgres
 
+  # The hosted web app. Its API types come from the web edition's two specs
+  # (dumped without a server), so this job installs the Postgres driver the
+  # edition imports.
+  web-app:
+    name: Web app
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            constraints.txt
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Install
+        run: |
+          python -m pip install -e ".[web]" -c constraints.txt
+          npm ci
+      - name: API types
+        run: |
+          python -m scripts.dump_openapi --edition web
+          npm run gen:api --prefix apps/web
+      - name: svelte-check
+        run: npm run check --prefix apps/web
+      - name: Session, limits and study behavior
+        run: npm test --prefix apps/web
+      - name: Build
+        run: npm run build --prefix apps/web
+      # Routing in a real browser against the built app, with the API mocked
+      # (apps/web/e2e): deep links, same-page links, the palette, Back/Forward.
+      - name: Browser routing tests
+        working-directory: apps/web
+        run: |
+          npx playwright install --with-deps chromium
+          npm run test:e2e
+
   encoder-parity:
     name: Encoder ONNX ↔ torch parity
     runs-on: ubuntu-22.04

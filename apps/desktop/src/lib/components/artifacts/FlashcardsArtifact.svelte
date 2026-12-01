@@ -119,11 +119,14 @@
       );
       if (error) throw error;
       if (queue) {
-        const remaining = queue.cards.filter((item) => item.card_key !== reviewedKey);
+        // The due cards lead the queue; a card reviewed ahead of time was
+        // never counted as due, so it leaves the count alone.
+        const index = queue.cards.findIndex((item) => item.card_key === reviewedKey);
+        const wasDue = index >= 0 && index < queue.due_count;
         queue = {
           ...queue,
-          due_count: Math.max(0, queue.due_count - (queue.due_count > 0 ? 1 : 0)),
-          cards: remaining
+          due_count: wasDue ? queue.due_count - 1 : queue.due_count,
+          cards: queue.cards.filter((item) => item.card_key !== reviewedKey)
         };
       }
       position = 0;

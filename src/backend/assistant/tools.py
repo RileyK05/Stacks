@@ -35,6 +35,7 @@ from uuid import UUID
 
 from fastapi import BackgroundTasks
 from pydantic import ValidationError
+from src.backend import ports
 from src.backend.artifacts.content import KINDS as MATERIAL_KINDS
 from src.backend.assistant import repo
 from src.backend.assistant.handles import Handles, Passage
@@ -782,6 +783,32 @@ _APP_PAGES: dict[str, tuple[str, str]] = {
     "settings": ("/settings", "Settings"),
     "trash": ("/trash", "Trash"),
 }
+# The web app has no course browser and no Settings page: what a student
+# means by "settings" there (their plan, keys and password) is Account.
+_WEB_ONLY_PAGES: dict[str, tuple[str, str]] = {
+    "settings": ("/account", "your Account"),
+    "account": ("/account", "your Account"),
+    "today": ("/today", "Today"),
+}
+_DESKTOP_ONLY_VIEWS = frozenset({"browser"})
+
+
+def _on_web() -> bool:
+    return ports.active().name == "web"
+
+
+def app_pages() -> dict[str, tuple[str, str]]:
+    """The app-level pages `open` reaches in this edition."""
+    return {**_APP_PAGES, **_WEB_ONLY_PAGES} if _on_web() else _APP_PAGES
+
+
+def course_views() -> dict[str, tuple[str, str]]:
+    """A course page's parts that exist in this edition."""
+    if not _on_web():
+        return _COURSE_VIEWS
+    return {k: v for k, v in _COURSE_VIEWS.items() if k not in _DESKTOP_ONLY_VIEWS}
+
+
 # The names the catalog teaches; the dictionaries also take synonyms.
 OPEN_PAGES = (
     "sources|materials|deadlines|progress|memory, or with no ref home|settings|trash"
@@ -799,19 +826,20 @@ def open_page(ctx: ToolContext, call: Call) -> Observation:
     instead of following it."""
     ref = ctx.handles.resolve(call.ref)
     word = _first_word(call.arg)
+    pages = app_pages()
     if not ref:
-        if word in _APP_PAGES:
-            href, label = _APP_PAGES[word]
+        if word in pages:
+            href, label = pages[word]
             return Observation(
                 f"opened {label}",
                 f"Opened {label}",
                 navigate={"href": href, "label": label},
             )
-        raise ToolError(f"name a handle, or arg={'|'.join(_APP_PAGES)}")
+        raise ToolError(f"name a handle, or arg={'|'.join(pages)}")
     kind = ctx.handles.kind_of(ref)
     value = ctx.handles.get(ref, kind) if kind else None
     if isinstance(value, CourseInfo):
-        suffix, part = _COURSE_VIEWS.get(word, ("", ""))
+        suffix, part = course_views().get(word, ("", ""))
         href = f"/courses/{value.course_id}{suffix}"
         label = f"{value.name} {part}".strip() if part else value.name
     elif kind == "source" and isinstance(value, tuple):

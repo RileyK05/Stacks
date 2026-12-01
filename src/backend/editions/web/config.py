@@ -117,6 +117,8 @@ class RateLimits(BaseModel):
     model_config = ConfigDict(extra="forbid")
     proxy_per_minute: int = Field(gt=0)
     auth_per_minute: int = Field(gt=0)
+    verification_resend_seconds: int = Field(gt=0)
+    export_per_minute: int = Field(gt=0)
 
 
 class AuthConfig(BaseModel):

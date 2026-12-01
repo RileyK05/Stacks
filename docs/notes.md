@@ -5255,3 +5255,82 @@ the synced classes. Lessons worth keeping:
   DKIM and DMARC passing still landed in Gmail's spam on day one: a new IP
   and domain have no reputation. The app speaks plain SMTP, so moving to a
   provider is configuration only.
+
+
+### 2026-12-01 — The desktop workspace comes to the web app
+
+- **Almost nothing in the desktop UI needed the desktop.** Of about ninety
+  frontend files, seven touched Tauri, and each only to save a file or add
+  the app token to a plain `fetch`. The rest depends on the API client and
+  the generated types. Copied into `apps/web` unchanged, the whole
+  workspace typechecked against the web edition's schema with 27 errors,
+  every one at a desktop-only route (Office, Canvas, local models, native
+  export).
+- **Copies now, a shared package later.** The web got copies at the same
+  paths (`src/lib/{stores,components,utils}`) so the desktop app was not
+  touched. The cost is that a fix must land twice. Moving them into a
+  package needs three things the copy did not: generated API types the
+  package can import, navigation (`$app`) passed in, and one seam for
+  "save this file". The copies differ from the originals only at those
+  seams, which is the list of what to inject.
+- **The shared client throws; `{ error }` is never set.** `createApiClient`
+  raises `ApiError` on every failed response, so
+  `const { data, error } = await api.GET(...)` followed by a check of
+  `error.status` is dead code. The cold probe page did this for its
+  expected 404 and showed an error banner on the first visit, in both
+  apps. Handle an expected status in `catch`.
+- **A browser is shared; a desktop is not.** The desktop keeps recents,
+  panel layouts and unsaved-edit recovery in the webview and never needs to
+  clear them. On web those hold course names and unsaved course text, and
+  the next person at that browser may be another account. They are wiped on
+  sign-out and when a different account signs in, and sign-out reloads the
+  page so module-level stores don't outlive the session.
+- **An expiring link needs a way to send another.** Confirmation links last
+  48 hours and there was no resend, so an account that missed the first
+  email could never spend credits. The resend mails only the account's own
+  address, replaces earlier links, and waits a minute between sends.
+- **Web export is a download; web import waits.** `course_archive` already
+  runs through the ports, so `.course` export worked on Postgres as is,
+  behind an owner check and a rate limit. A response's background task
+  only runs after a complete send, so cleanup there would leave the file
+  behind whenever a client stopped reading; the stream removes its own
+  folder in a `finally`, and old folders are swept. Import is untrusted input sized
+  by desktop limits (4 GB, 1000 files) and was left off the web until it
+  is bounded by the plan.
+- **Checked live** on local Postgres with the plan's model: a cited
+  streamed answer, a quiz taken and graded, a study guide and a mind map
+  saved as artifacts, a Word export, the assistant adding a deadline through
+  a tool, the palette, phone width without overflow, a pasted note indexed,
+  a course downloaded, and sign-out clearing the browser's state. The
+  desktop app itself was not run; its typecheck and tests pass and the one
+  desktop file changed is the probe page.
+
+
+### 2026-12-01 — Review of the web port: the router is where copied state breaks
+
+- **`replaceState` is shallow, and Back proves it.** SvelteKit keeps an
+  entry's original URL beside the address `replaceState` writes, and Back
+  navigates to that original URL, restoring only `page.state`. The course
+  page wrote its tab only to the address, so Back to a tab came back as Chat.
+  Writing the place to `page.state` too, and starting from it, fixed it. The
+  address alone is for reloads and links.
+- **An effect that reads `page.url` re-runs on the way out.** The course
+  and assistant pages' URL-sync effects tracked `page.url`, so a navigation
+  to another chat re-ran them before the page was replaced and wrote the old
+  chat back over the new address. Read the address in `untrack`.
+- **Same-path navigations keep the page component.** Pages read their place
+  once, so a palette hit for another chat of the open course did nothing.
+  The layout now re-creates the page for those and for Back/Forward within
+  a page; a page's own `replaceState` isn't a navigation, so it can't
+  trigger that.
+- **Cancel-and-redo turns Back into a push.** The course page cancels a
+  navigation to save drafts, then repeated it with `goto`. For Back that
+  added a history entry, dropping Forward and the restored place, whenever
+  the open chat held material. It now replays the step with `history.go`.
+- **Instrumenting the client changed the bug.** Logging added to the
+  pages made navigations fall back to full page loads, which read the
+  address fresh and passed. A DOM watcher in the test and SvelteKit's own
+  popstate code found the cause; then a browser suite against a mocked API
+  (`apps/web/e2e`) pinned it. It fails 5 of 6 on the pre-fix pages.
+- **The desktop copies had every one of these bugs.** The same files fixed
+  in both apps; the desktop app itself (Tauri) was not run.

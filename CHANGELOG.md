@@ -10,6 +10,15 @@ All notable changes to Stacks. Versions follow [semantic versioning](https://sem
   confirmation and password reset, plan-based Stacks credits with weekly
   budgets and a global circuit breaker, own provider keys, cloud storage
   caps, and a browser app (`apps/web`) served by the web API.
+- The web app now has the desktop's study workspace: the library overview,
+  course chats with streaming, source scoping and the side panel, sources,
+  assessments, artifacts with versions and downloads, quizzes, flashcards,
+  mind maps, cold probes, progress, memory, the study assistant, search with
+  the Ctrl K palette, and the trash.
+- New on the web: a **Today** page (what to study next and what is due,
+  across courses), pasting a note as a source, a keyboard shortcuts sheet
+  (**?**), downloading a course as a `.course` file, and sending the
+  confirmation email again.
 - Optional Stacks account on the desktop (Settings → Stacks account): sign in
   through the browser, choose courses to sync with the web app and other
   computers (all off by default), and use your plan's credits through the

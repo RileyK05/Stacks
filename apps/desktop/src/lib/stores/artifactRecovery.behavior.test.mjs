@@ -174,3 +174,44 @@ test('route close flushes dirty edits once before disposing the store', async ()
   assert.equal(open.dirty, false);
   assert.equal(await open.save(), false);
 });
+
+test('an accepted proposal whose save failed can be accepted again', async () => {
+  const storage = new MemoryDrafts();
+  const proposed = { markdown: 'model content' };
+  let saves = 0;
+  let version = 1;
+  let saved = null;
+  respond = async (request) => {
+    const path = new URL(request.url).pathname;
+    if (request.method === 'GET' && artifactPath(request)) return jsonResponse(artifactView(version, saved ?? undefined));
+    if (request.method === 'GET' && path.endsWith('/citations')) return jsonResponse([]);
+    if (request.method === 'POST' && path.endsWith('/propose-edit')) {
+      return jsonResponse({ title: 'Notes', content: proposed, sources: ['source-1'], model: 'm', trace_id: 't' });
+    }
+    if (request.method === 'PUT') {
+      saves += 1;
+      if (saves === 1) return jsonResponse({ detail: 'temporarily unavailable' }, 503);
+      const body = await request.json();
+      version += 1;
+      saved = body.content;
+      return jsonResponse({ ...artifactView(version, saved), author: body.author });
+    }
+    return jsonResponse({ detail: 'unexpected request' }, 404);
+  };
+
+  const open = new OpenArtifact('course-1', 'artifact-1', storage);
+  await open.load();
+  await open.propose('make it better', null);
+  assert.ok(open.proposal, 'the proposal arrived');
+
+  assert.equal(await open.accept(), false, 'the first save fails');
+  assert.ok(open.proposal, 'the proposal card stays so it can be retried');
+  assert.equal(open.proposalError, null);
+
+  assert.equal(await open.accept(), true, 'accepting again retries the save');
+  assert.equal(open.proposal, null);
+  assert.equal(open.proposalError, null);
+  assert.deepEqual(saved, proposed);
+  assert.equal(saves, 2);
+  open.dispose?.();
+});
