@@ -159,6 +159,7 @@ echo "Caddy gets the HTTPS certificate on its own once those resolve."
 echo
 echo "For mail (each a TXT record):"
 echo "  TXT    @                  v=spf1 ip4:$IP -all"
-echo "  TXT    stacks._domainkey  $(tr -d '\n\t"' < /etc/opendkim/keys/stacks.txt | sed -E 's/.*\( *(.*) *\).*/\1/; s/ +/ /g')"
+DKIM_KEY=$(openssl rsa -in /etc/opendkim/keys/stacks.private -pubout -outform DER 2>/dev/null | base64 -w0)
+echo "  TXT    stacks._domainkey  v=DKIM1; h=sha256; k=rsa; p=$DKIM_KEY"
 echo "  TXT    _dmarc             v=DMARC1; p=quarantine; adkim=s; aspf=s"
 echo "And set the server's reverse DNS (PTR) to $DOMAIN at the VPS provider."
