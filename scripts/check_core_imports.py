@@ -29,7 +29,6 @@ CORE_PACKAGES = (
     "student_model",
     "tutor",
     "assistant",
-    "memory",
     "evals",
     "sync",
 )

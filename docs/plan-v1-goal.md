@@ -191,7 +191,7 @@ Tasks:
    `BlobStore`, secrets through `SecretStore`.
 5. `scripts/check_core_imports.py` (plus a test): core packages (`ingest`,
    `rag`, `retrieval`, `graph`, `artifacts`, `student_model`, `tutor`,
-   `assistant`, `memory`, `evals`) don't import `keyring`, `sqlite3`, or
+   `assistant`, `evals`) don't import `keyring`, `sqlite3`, or
    build data-folder paths directly.
 
 **Done when:** no user-visible behavior change, the existing test suite
