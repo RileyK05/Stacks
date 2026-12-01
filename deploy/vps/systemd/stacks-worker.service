@@ -1,0 +1,22 @@
+# The ingestion worker: indexes uploads in the background.
+[Unit]
+Description=Stacks ingestion worker
+After=stacks-migrate.service
+Requires=stacks-migrate.service
+
+[Service]
+User=stacks
+Group=stacks
+WorkingDirectory=/opt/stacks
+EnvironmentFile=/etc/stacks/stacks.env
+ExecStart=/opt/stacks-venv/bin/python -m src.backend.editions.web.worker
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/stacks
+
+[Install]
+WantedBy=multi-user.target

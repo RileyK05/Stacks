@@ -1,0 +1,23 @@
+# The web API, which also serves the built site at /. Listens on 127.0.0.1
+# only; Caddy is the way in.
+[Unit]
+Description=Stacks web API
+After=stacks-migrate.service
+Requires=stacks-migrate.service
+
+[Service]
+User=stacks
+Group=stacks
+WorkingDirectory=/opt/stacks
+EnvironmentFile=/etc/stacks/stacks.env
+ExecStart=/opt/stacks-venv/bin/python -m uvicorn src.backend.editions.web.app:create_web_app --factory --host 127.0.0.1 --port 8000
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/stacks
+
+[Install]
+WantedBy=multi-user.target
