@@ -96,6 +96,7 @@ them. For frontend work, `npm run dev` here serves on :5174 and proxies
 npm run check   # svelte-check, must be clean
 npm test        # sessions and limits, local state, and the copied store tests
 npm run build
+npm run test:e2e   # routing in a browser against the build, API mocked (e2e/)
 ```
 
 `src/lib/api/schema.d.ts` and `auth-schema.d.ts` are generated and

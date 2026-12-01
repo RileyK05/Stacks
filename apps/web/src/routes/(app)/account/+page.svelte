@@ -87,7 +87,7 @@
     try {
       await auth.POST('/password', { body: { current, new: next } });
       // Changing the password signs out every session, this one included.
-      forgetAccount();
+      await forgetAccount();
       location.assign('/login');
     } catch (err) {
       passwordError = err instanceof Error ? err.message : String(err);

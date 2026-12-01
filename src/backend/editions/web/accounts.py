@@ -22,6 +22,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import math
 import secrets
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -310,9 +311,10 @@ def resend_verification(account_id: UUID, *, verify_url: str) -> None:
             {"id": account_id, "kind": VERIFY_EMAIL},
         ).fetchone()
         if latest["sent_at"] is not None and latest["sent_at"] > _now() - wait:
+            left = latest["sent_at"] + wait - _now()
             raise ResendTooSoonError(
                 "a confirmation email was just sent; check your inbox, then try"
-                " again in a minute"
+                f" again in {_wait_text(left)}"
             )
         conn.execute(
             "DELETE FROM auth_tokens WHERE account_id = :id AND kind = :kind",
@@ -333,6 +335,13 @@ def resend_verification(account_id: UUID, *, verify_url: str) -> None:
         f"The link works once and expires in {config.tokens.verify_email_hours}"
         " hours. Links from earlier emails no longer work.\n",
     )
+
+
+def _wait_text(left: timedelta) -> str:
+    seconds = max(1, math.ceil(left.total_seconds()))
+    if seconds < 90:
+        return f"{seconds} seconds" if seconds != 1 else "1 second"
+    return f"{math.ceil(seconds / 60)} minutes"
 
 
 def _seed_identity(account_id: UUID) -> None:

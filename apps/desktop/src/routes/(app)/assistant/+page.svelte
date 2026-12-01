@@ -1,7 +1,8 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { replaceState } from '$app/navigation';
   import { page } from '$app/state';
+  import { placeParam } from '$lib/utils/navigation';
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
   import Icon from '@stacks/ui/Icon.svelte';
   import Skeleton from '@stacks/ui/Skeleton.svelte';
@@ -38,12 +39,19 @@
     )
   );
 
+  // Read before anything rewrites the address: the effect below keeps
+  // `?chat` in step with the open thread, and none is open until the list
+  // has loaded.
+  const wanted = placeParam('chat', page.url, page.state);
+  // A question handed over once (the library's "Ask"): Back to this
+  // entry must not send it again, so sending it clears it from the state too.
+  const ask = placeParam('ask', page.url, page.state);
+  let ready = $state(false);
+
   onMount(() => {
     void (async () => {
       try {
         await chats.load();
-        const wanted = page.url.searchParams.get('chat');
-        const ask = page.url.searchParams.get('ask');
         if (ask) {
           clearParam('ask');
           void send(ask);
@@ -52,23 +60,35 @@
         }
       } catch (caught) {
         loadError = caught;
+      } finally {
+        ready = true;
       }
     })();
   });
 
+  // Built from the address as it is now, not from `page.url`: shallow
+  // routing leaves `page.url` at the URL this page was opened with, so a
+  // removed `ask` would come back on the next write.
   function clearParam(name: string) {
-    const url = new URL(page.url);
+    const url = new URL(location.href);
     url.searchParams.delete(name);
-    replaceState(url, page.state);
+    replaceState(url, { ...page.state, [name]: null });
   }
 
   $effect(() => {
-    // Keep the open chat in the address, so a reload returns to it.
+    // Keep the open chat in the address, so a reload returns to it. The
+    // address is read untracked: a navigation to another thread must not
+    // re-run this on the way out and write the old thread back over it.
     const id = chats.activeId;
-    const url = new URL(page.url);
-    if (id) url.searchParams.set('chat', id);
-    else url.searchParams.delete('chat');
-    if (url.search !== page.url.search) replaceState(url, page.state);
+    if (!ready) return;
+    untrack(() => {
+      const url = new URL(location.href);
+      if (id) url.searchParams.set('chat', id);
+      else url.searchParams.delete('chat');
+      if (location.search !== url.search || page.state.chat !== (id ?? null)) {
+        replaceState(url, { ...page.state, chat: id ?? null });
+      }
+    });
   });
 
   async function scrollToEnd() {

@@ -2,6 +2,7 @@
   import { onDestroy, onMount, tick } from 'svelte';
   import { afterNavigate, replaceState } from '$app/navigation';
   import { page } from '$app/state';
+  import { placeParam } from '$lib/utils/navigation';
   import { api } from '$lib/api/client';
   import Button from '@stacks/ui/Button.svelte';
   import EmptyState from '@stacks/ui/EmptyState.svelte';
@@ -33,7 +34,7 @@
     note: 'What the assistant remembers about how you like to study.'
   };
 
-  const initialQuery = (page.url.searchParams.get('q') ?? '').slice(0, 200);
+  const initialQuery = (placeParam('q', page.url, page.state) ?? '').slice(0, 200);
   let query = $state(initialQuery);
   let results = $state<SearchHit[]>([]);
   let loading = $state(Boolean(initialQuery.trim()));
@@ -60,7 +61,7 @@
 
   afterNavigate((navigation) => {
     if (navigation.to?.url.pathname !== '/search') return;
-    const next = (navigation.to.url.searchParams.get('q') ?? '').slice(0, 200);
+    const next = (placeParam('q', navigation.to.url, page.state) ?? '').slice(0, 200);
     if (next !== query) query = next;
   });
 
@@ -87,7 +88,7 @@
       searchedFor = data.query;
       const url = new URL(page.url);
       url.searchParams.set('q', data.query);
-      if (url.search !== page.url.search) replaceState(url, page.state);
+      if (location.search !== url.search || page.state.q !== data.query) replaceState(url, { ...page.state, q: data.query });
     } catch (caught) {
       if (disposed || seq !== requestSeq) return;
       results = [];
@@ -109,7 +110,7 @@
     const trimmed = query.trim();
     if (trimmed) url.searchParams.set('q', trimmed);
     else url.searchParams.delete('q');
-    if (url.search !== page.url.search) replaceState(url, page.state);
+    if (location.search !== url.search || page.state.q !== trimmed) replaceState(url, { ...page.state, q: trimmed });
   }
 
   function pick(value: string) {

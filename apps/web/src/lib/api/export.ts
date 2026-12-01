@@ -79,13 +79,29 @@ export async function requestWorkspaceExport(
   return responseFile(result.response, blob, `material.${format}`);
 }
 
+/** How long a saved file's object URL stays readable. The browser reads
+ * it after `click()` returns, and a large file takes a while. */
+const OBJECT_URL_LIFETIME_MS = 60_000;
+
+/** Click a temporary download link. It is attached first: older Safari
+ * ignores a click on a link outside the document. It is always a download
+ * (an empty `download` takes the server's filename), and marked for a full
+ * load, so SvelteKit's router never tries to route an `/api/...` address. */
+function clickLink(href: string, filename: string | null): void {
+  const link = document.createElement('a');
+  link.href = href;
+  link.download = filename ?? '';
+  link.dataset.sveltekitReload = '';
+  link.style.display = 'none';
+  document.body.append(link);
+  link.click();
+  link.remove();
+}
+
 export function downloadInBrowser(file: ExportFile): void {
   const url = URL.createObjectURL(file.blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = file.filename;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 2000);
+  clickLink(url, file.filename);
+  setTimeout(() => URL.revokeObjectURL(url), OBJECT_URL_LIFETIME_MS);
 }
 
 /** Hand an export to the browser as a download. */
@@ -94,13 +110,31 @@ export async function deliverExport(file: ExportFile): Promise<SavedExport> {
   return { path: file.filename, filename: file.filename };
 }
 
+/** Courses up to this size (as stored) are read into memory before saving,
+ * so a refusal (a rate limit, a damaged file) shows as a message. Larger
+ * ones go to the browser's own downloader, which writes to disk as the
+ * bytes arrive instead of holding the whole archive in the page. */
+export const BUFFERED_COURSE_BYTES = 25 * 1024 * 1024;
+
+export type CourseDownload = SavedExport & { streamed: boolean };
+
 /** The whole course as one `.course` file: every source, chat and study
- * material, in the format the desktop app opens. The file is read into
- * memory before the browser saves it, which is what lets a refusal (a rate
- * limit, a damaged file) be shown as a message instead of saved as a file. */
-export async function downloadCourse(courseId: string, courseName: string): Promise<SavedExport> {
+ * material, in the format the desktop app opens. */
+export async function downloadCourse(
+  courseId: string,
+  courseName: string,
+  storedBytes: number
+): Promise<CourseDownload> {
+  const fallback = `${courseName || 'course'}.course`;
+  if (storedBytes > BUFFERED_COURSE_BYTES) {
+    // A plain request first: it renews an expired session and checks the
+    // course is still there, so the browser's download starts signed in.
+    await api.GET('/courses/{course_id}', { params: { path: { course_id: courseId } } });
+    clickLink(`/api/courses/${courseId}/archive`, null);
+    return { path: fallback, filename: fallback, streamed: true };
+  }
   const response = await authorizedGet(`/courses/${courseId}/archive`);
   if (!response.ok) throw await ApiError.fromResponse(response);
-  const file = await responseFile(response, await response.blob(), `${courseName || 'course'}.course`);
-  return deliverExport(file);
+  const file = await responseFile(response, await response.blob(), fallback);
+  return { ...(await deliverExport(file)), streamed: false };
 }

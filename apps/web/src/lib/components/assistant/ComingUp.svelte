@@ -10,9 +10,15 @@
   let { onask }: { onask: (text: string) => void } = $props();
   let items = $state<Upcoming[] | null>(null);
 
+  let failed = $state(false);
+
   onMount(async () => {
-    const { data } = await api.GET('/assessments/upcoming', { params: { query: { days: 14 } } });
-    items = data ?? [];
+    try {
+      const { data } = await api.GET('/assessments/upcoming', { params: { query: { days: 14 } } });
+      items = data ?? [];
+    } catch {
+      failed = true;
+    }
   });
 </script>
 
@@ -20,7 +26,9 @@
   <h2 class="flex items-center gap-2 text-[13px] font-semibold text-fg">
     <Icon name="clock" class="h-4 w-4 text-accent-text" /> Next two weeks
   </h2>
-  {#if items === null}
+  {#if failed}
+    <p class="mt-2 text-xs text-muted">Couldn’t load deadlines. Reload the page to try again.</p>
+  {:else if items === null}
     <p class="mt-2 text-xs text-subtle">Checking…</p>
   {:else if items.length === 0}
     <p class="mt-2 text-xs leading-relaxed text-muted">

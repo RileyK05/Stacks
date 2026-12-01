@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { claimLocalState, clearLocalState, OWNER_KEY, type LocalStores } from './localState';
+import { claimLocalState, clearLocalState, OWNER_KEY, SIGNED_OUT, type LocalStores } from './localState';
 
 class MemoryStorage implements Storage {
   private items = new Map<string, string>();
@@ -26,19 +26,27 @@ class MemoryStorage implements Storage {
 
 function stores(): LocalStores & { dropped: string[] } {
   const dropped: string[] = [];
-  return { local: new MemoryStorage(), session: new MemoryStorage(), deleteDatabase: (name) => dropped.push(name), dropped };
+  return {
+    local: new MemoryStorage(),
+    session: new MemoryStorage(),
+    deleteDatabase: async (name) => {
+      dropped.push(name);
+    },
+    dropped
+  };
 }
 
-test('signing out wipes everything this browser kept, except the theme', () => {
+test('signing out wipes everything this browser kept, except the theme', async () => {
   const s = stores();
   s.local.setItem('theme', 'dark');
   s.local.setItem('stacks.recent-courses', '[{"id":"c1","name":"BIOL 201"}]');
   s.local.setItem('stacks-panel:c1', '{}');
   s.local.setItem(OWNER_KEY, 'account-a');
   s.session.setItem('stacks.assistant-dock', '{"open":true}');
-  clearLocalState(s);
+  await clearLocalState(s);
   assert.equal(s.local.getItem('theme'), 'dark');
-  assert.equal(s.local.length, 1);
+  assert.equal(s.local.getItem(OWNER_KEY), SIGNED_OUT);
+  assert.equal(s.local.length, 2);
   assert.equal(s.session.length, 0);
   assert.deepEqual(s.dropped, ['stacks-artifact-recovery']);
 });
@@ -65,9 +73,42 @@ test('a different account never sees the previous account’s leftovers', () => 
   claimLocalState('account-a', s);
   s.local.setItem('stacks.recent-courses', '[{"id":"c1","name":"Private course"}]');
   s.session.setItem('stacks.assistant-dock', '{"threadId":"t1"}');
-  assert.equal(claimLocalState('account-b', s), true);
+  assert.equal(claimLocalState('account-b', s), true, 'the page read them already, so it reloads');
   assert.equal(s.local.getItem('stacks.recent-courses'), null);
   assert.equal(s.session.length, 0);
   assert.equal(s.local.getItem(OWNER_KEY), 'account-b');
   assert.deepEqual(s.dropped, ['stacks-artifact-recovery']);
+});
+
+test('a write that lands after sign-out is wiped at the next sign-in', async () => {
+  const s = stores();
+  claimLocalState('account-a', s);
+  await clearLocalState(s);
+  // An editor's unload handler saves its draft after the wipe.
+  s.local.setItem('stacks-panel:c1', '{"tabs":["private"]}');
+  assert.equal(claimLocalState('account-b', s), true);
+  assert.equal(s.local.getItem('stacks-panel:c1'), null);
+  assert.equal(s.dropped.length, 2, 'the recovery database is dropped again');
+});
+
+test('after a clean sign-out the next sign-in needs no reload', async () => {
+  const s = stores();
+  claimLocalState('account-a', s);
+  await clearLocalState(s);
+  assert.equal(claimLocalState('account-a', s), false);
+  assert.equal(s.local.getItem(OWNER_KEY), 'account-a');
+});
+
+test('storage that throws is treated as storage that kept nothing', async () => {
+  const blocked = {
+    get local(): Storage {
+      throw new DOMException('blocked', 'SecurityError');
+    },
+    get session(): Storage {
+      throw new DOMException('blocked', 'SecurityError');
+    },
+    deleteDatabase: async () => {}
+  } as LocalStores;
+  await clearLocalState(blocked);
+  assert.equal(claimLocalState('account-a', blocked), false);
 });

@@ -1,7 +1,9 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import { fade, fly } from 'svelte/transition';
+  import { afterNavigate } from '$app/navigation';
   import { page } from '$app/state';
+  import { reopensPage } from '$lib/utils/navigation';
   import CommandPalette from '$lib/components/CommandPalette.svelte';
   import Icon, { type IconName } from '@stacks/ui/Icon.svelte';
   import Monogram from '@stacks/ui/Monogram.svelte';
@@ -14,6 +16,15 @@
   import { showCompanion } from '$lib/utils/companion';
 
   let { children } = $props();
+
+  // Pages read their place (tab, chat, passage) once, so a navigation to
+  // another place in the open page (a palette hit for another tab of the
+  // open course, Back between chats) re-creates the page. Its own
+  // replaceState calls don't count (`$lib/utils/navigation`).
+  let visit = $state(0);
+  afterNavigate((navigation) => {
+    if (reopensPage(navigation)) visit += 1;
+  });
 
   // The course page hosts chats + conversation + workspace, which needs
   // room: there the sidebar narrows to an icon rail and the page uses the
@@ -302,9 +313,9 @@
     <div
       class={`mx-auto px-4 pb-16 ${wide ? 'max-w-[1680px] pt-5 sm:px-6' : 'max-w-5xl pt-6 sm:px-8 sm:pt-10'}`}
     >
-      <!-- Re-create the page when its address changes, so state from one course
-           (chat, panel, polling) never leaks into another. -->
-      {#key page.url.pathname}
+      <!-- Re-create the page when its address changes (path, or a navigation
+           to another query), so state from one course never leaks into another. -->
+      {#key `${page.url.pathname}#${visit}`}
         {@render children()}
       {/key}
     </div>

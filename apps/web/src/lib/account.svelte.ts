@@ -35,14 +35,18 @@ export async function loadAccount(): Promise<Me> {
 export async function signOut(): Promise<void> {
   try {
     await auth.POST('/logout');
+  } catch {
+    // The server session may already be gone; this browser still forgets it.
   } finally {
-    clearLocalState();
+    await clearLocalState();
     me = null;
     location.assign('/login');
   }
 }
 
-export function forgetAccount(): void {
-  clearLocalState();
+/** The session ended elsewhere (a password change): forget this browser's
+ * copy of the account. The caller leaves the page. */
+export async function forgetAccount(): Promise<void> {
+  await clearLocalState();
   me = null;
 }

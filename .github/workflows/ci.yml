@@ -156,6 +156,13 @@ jobs:
         run: npm test --prefix apps/web
       - name: Build
         run: npm run build --prefix apps/web
+      # Routing in a real browser against the built app, with the API mocked
+      # (apps/web/e2e): deep links, same-page links, the palette, Back/Forward.
+      - name: Browser routing tests
+        working-directory: apps/web
+        run: |
+          npx playwright install --with-deps chromium
+          npm run test:e2e
 
   encoder-parity:
     name: Encoder ONNX ↔ torch parity

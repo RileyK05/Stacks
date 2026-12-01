@@ -5304,3 +5304,33 @@ the synced classes. Lessons worth keeping:
   a course downloaded, and sign-out clearing the browser's state. The
   desktop app itself was not run; its typecheck and tests pass and the one
   desktop file changed is the probe page.
+
+
+### 2026-12-01 — Review of the web port: the router is where copied state breaks
+
+- **`replaceState` is shallow, and Back proves it.** SvelteKit keeps an
+  entry's original URL beside the address `replaceState` writes, and Back
+  navigates to that original URL, restoring only `page.state`. The course
+  page wrote its tab only to the address, so Back to a tab came back as Chat.
+  Writing the place to `page.state` too, and starting from it, fixed it. The
+  address alone is for reloads and links.
+- **An effect that reads `page.url` re-runs on the way out.** The course
+  and assistant pages' URL-sync effects tracked `page.url`, so a navigation
+  to another chat re-ran them before the page was replaced and wrote the old
+  chat back over the new address. Read the address in `untrack`.
+- **Same-path navigations keep the page component.** Pages read their place
+  once, so a palette hit for another chat of the open course did nothing.
+  The layout now re-creates the page for those and for Back/Forward within
+  a page; a page's own `replaceState` isn't a navigation, so it can't
+  trigger that.
+- **Cancel-and-redo turns Back into a push.** The course page cancels a
+  navigation to save drafts, then repeated it with `goto`. For Back that
+  added a history entry, dropping Forward and the restored place, whenever
+  the open chat held material. It now replays the step with `history.go`.
+- **Instrumenting the client changed the bug.** Logging added to the
+  pages made navigations fall back to full page loads, which read the
+  address fresh and passed. A DOM watcher in the test and SvelteKit's own
+  popstate code found the cause; then a browser suite against a mocked API
+  (`apps/web/e2e`) pinned it. It fails 5 of 6 on the pre-fix pages.
+- **The desktop copies had every one of these bugs.** The same files fixed
+  in both apps; the desktop app itself (Tauri) was not run.

@@ -26,6 +26,7 @@
   let figures = $state<components['schemas']['FigureView'][]>([]);
   let figuresLoading = $state(false);
   let figuresError = $state('');
+  let figureRequest = 0;
 
   function pageOf(source: SourceRef | undefined): number | null {
     const match = source?.label.match(/^page\s+(\d+)$/i);
@@ -40,6 +41,7 @@
       return;
     }
     openIndex = index;
+    const request = ++figureRequest;
     figuresLoading = true;
     figuresError = '';
     try {
@@ -56,13 +58,16 @@
         }
       );
       if (error || !data) throw error ?? new Error('Could not load figures.');
+      // Another chip opened while this one loaded: its answer wins.
+      if (request !== figureRequest) return;
       figures = data.figures ?? [];
       if (figures.length === 0) figuresError = 'No figures on this page.';
     } catch {
+      if (request !== figureRequest) return;
       figures = [];
       figuresError = 'Could not load figures for this page.';
     } finally {
-      figuresLoading = false;
+      if (request === figureRequest) figuresLoading = false;
     }
   }
 </script>

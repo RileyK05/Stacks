@@ -35,7 +35,7 @@
   const mapSourcesFor = (turnIndex: number) => sourcesFor(turnIndex);
 
   async function copyActiveArtifact() {
-    const current = panel.active;
+    const current = activeArtifact;
     if (!current) return;
     try {
       const copy = await current.open.copy();
@@ -85,8 +85,20 @@
     tabs.find((tab) => tab.id === activeTabId) ?? tabs[0] ?? null
   );
   const loadArtifactContent = () => import('$lib/components/artifacts/ArtifactContent.svelte');
-  const activeArtifact = $derived(activeTab?.isArtifact ? panel.active : null);
-  const activeCanvas = $derived(activeTab?.isArtifact ? null : canvas.active);
+  // The body always shows the tab the strip highlights. When the active tab
+  // closes and the fallback belongs to the other store (an artifact closed,
+  // only chat material left), that store is pointed at it too, so its
+  // actions and the highlighted tab agree.
+  const activeArtifact = $derived(
+    activeTab?.isArtifact ? (panel.tabs.find((tab) => `artifact:${tab.artifactId}` === activeTab.id) ?? null) : null
+  );
+  const activeCanvas = $derived(
+    activeTab && !activeTab.isArtifact ? (canvas.tabs.find((tab) => `canvas:${tab.id}` === activeTab.id) ?? null) : null
+  );
+  $effect(() => {
+    if (!activeTab || panel.active || canvas.active) return;
+    activate(activeTab.id);
+  });
 
   function activate(id: string) {
     if (id.startsWith('artifact:')) {

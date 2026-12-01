@@ -153,6 +153,8 @@ export class OpenArtifact {
   private readonly writerId = `writer-${Date.now()}-${Math.random().toString(36).slice(2)}`;
   private proposalBaseVersion: number | null = null;
   private proposalBaseRevision: number | null = null;
+  /** The draft revision an accepted proposal produced, until it saves. */
+  private proposalAppliedRevision: number | null = null;
   private recoveredFrom: ArtifactDraft | null = null;
   private pendingSave: DraftSaveIntent | null = null;
   private flushAndDisposePromise: Promise<boolean> | null = null;
@@ -447,6 +449,7 @@ export class OpenArtifact {
         return;
       }
       this.proposal = data;
+      this.proposalAppliedRevision = null;
     } catch (caught) {
       this.proposalError = caught;
     } finally {
@@ -456,25 +459,36 @@ export class OpenArtifact {
 
   async accept(): Promise<boolean> {
     if (!this.proposal) return false;
+    const proposal = this.proposal;
+    const intent = { author: 'model' as const, note: this.lastRequest.slice(0, 300), sources: proposal.sources };
+    // Accepting again after its save failed: the proposal is already the
+    // draft (nothing was edited since), so only the save is retried. The
+    // revision check below would otherwise refuse it as "changed".
+    if (this.proposalAppliedRevision !== null && this.proposalAppliedRevision === this.revision) {
+      const ok = await this.save(intent);
+      if (ok) this.settleProposal();
+      return ok;
+    }
     if (!(await this.flush())) return false;
     if (!this.artifact || this.proposalBaseVersion !== this.artifact.version || this.proposalBaseRevision !== this.revision) {
       this.proposalError = new Error('Your artifact changed after this proposal was prepared. Request a new proposal before accepting it.');
       return false;
     }
-    const proposal = this.proposal;
     this.content = structuredClone($state.snapshot(proposal.content));
     this.touch();
-    const ok = await this.save({
-      author: 'model',
-      note: this.lastRequest.slice(0, 300),
-      sources: proposal.sources
-    });
-    if (ok) this.proposal = null;
+    this.proposalAppliedRevision = this.revision;
+    const ok = await this.save(intent);
+    if (ok) this.settleProposal();
     return ok;
   }
 
   discard(): void {
+    this.settleProposal();
+  }
+
+  private settleProposal(): void {
     this.proposal = null;
+    this.proposalAppliedRevision = null;
   }
 
   async loadVersions(): Promise<void> {

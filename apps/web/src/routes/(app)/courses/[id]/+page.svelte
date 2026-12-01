@@ -1,7 +1,8 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { beforeNavigate, goto, replaceState } from '$app/navigation';
   import { page } from '$app/state';
+  import { placeParam } from '$lib/utils/navigation';
   import { api } from '$lib/api/client';
   import { downloadCourse } from '$lib/api/export';
   import type { paths } from '$lib/api/schema';
@@ -69,7 +70,7 @@
   let actionError = $state<unknown>(null);
 
   type Tab = 'chat' | 'artifacts' | 'sources' | 'assessments' | 'memory';
-  const requestedTab = page.url.searchParams.get('tab');
+  const requestedTab = placeParam('tab', page.url, page.state);
   let activeTab = $state<Tab>(
     requestedTab === 'artifacts' ||
     requestedTab === 'sources' ||
@@ -114,16 +115,30 @@
     if (leaving) return;
     if (!panel.tabs.some((tab) => tab.open.dirty || tab.open.saving) && Object.values(workspaceRecovery).length === 0) return;
     if (navigation.willUnload) return;
+    // A cancelled Back/Forward is undone by SvelteKit with history.go; the
+    // replay below has to wait for that undo to land, or the browser drops
+    // one of the two steps.
+    const undone =
+      navigation.type === 'popstate'
+        ? new Promise<void>((resolve) => {
+            addEventListener('popstate', () => resolve(), { once: true });
+            setTimeout(resolve, 1000);
+          })
+        : Promise.resolve();
     navigation.cancel();
-    void Promise.all([panel.flushAll(), flushWorkspace()]).then(async (results) => {
+    void Promise.all([panel.flushAll(), flushWorkspace(), undone]).then(async ([saved, kept]) => {
+      const results = [saved, kept];
       if (!results.every(Boolean)) {
         actionError = new Error('Your edits could not be saved. Keep this page open and retry, or copy them before leaving.');
         return;
       }
-      if (navigation.to) {
-        leaving = true;
-        await goto(navigation.to.url);
-      }
+      if (!navigation.to) return;
+      leaving = true;
+      // Back/Forward is replayed as the same step through history: a fresh
+      // goto would add an entry instead, dropping the Forward entries and
+      // the place (tab, chat) Back restores.
+      if (navigation.type === 'popstate' && navigation.delta) history.go(navigation.delta);
+      else await goto(navigation.to.url);
     }).catch((caught) => { actionError = caught; });
   });
   // One flag controls the whole right pane: the toggle must be able to open
@@ -189,7 +204,7 @@
       course = data;
       recentCourses.remember(data.course_id, data.name);
       await Promise.all([loadSources(), chats.loadList(), loadArtifacts(), loadRetrievalSettings()]);
-      const wanted = page.url.searchParams.get('chat');
+      const wanted = placeParam('chat', page.url, page.state);
       if (wanted && chats.conversations.some((c) => c.conversation_id === wanted)) {
         await chats.open(wanted);
       } else if (chats.conversations.length > 0) {
@@ -316,15 +331,24 @@
   }
 
   $effect(() => {
-    // Keep the open chat in the address, so a reload comes back to it.
+    // Keep the open chat and tab in the address (for a reload) and in the
+    // page state (for Back). Both are read untracked: a navigation (a
+    // palette hit for another chat, Back) must not re-run this on the way
+    // out and write this page's chat and tab back over the new place.
     const id = chats.activeId;
-    if (loading || page.params.id !== courseId) return;
-    const url = new URL(page.url);
-    if (id) url.searchParams.set('chat', id);
-    else url.searchParams.delete('chat');
-    if (activeTab === 'chat') url.searchParams.delete('tab');
-    else url.searchParams.set('tab', activeTab);
-    if (url.search !== page.url.search) replaceState(url, page.state);
+    const tab = activeTab;
+    if (loading) return;
+    untrack(() => {
+      if (page.params.id !== courseId) return;
+      const url = new URL(page.url);
+      if (id) url.searchParams.set('chat', id);
+      else url.searchParams.delete('chat');
+      if (tab === 'chat') url.searchParams.delete('tab');
+      else url.searchParams.set('tab', tab);
+      if (location.search !== url.search || page.state.tab !== tab || page.state.chat !== (id ?? null)) {
+        replaceState(url, { ...page.state, tab, chat: id ?? null });
+      }
+    });
   });
 
   async function selectChat(id: string | null) {
@@ -415,8 +439,12 @@
     downloading = true;
     actionError = null;
     try {
-      const saved = await downloadCourse(courseId, course.name);
-      toast(`Downloaded ${saved.filename}. The Stacks desktop app opens it with Import.`);
+      const saved = await downloadCourse(courseId, course.name, course.stored_bytes ?? 0);
+      toast(
+        saved.streamed
+          ? 'Your browser is downloading this course. The Stacks desktop app opens it with Import.'
+          : `Downloaded ${saved.filename}. The Stacks desktop app opens it with Import.`
+      );
     } catch (caught) {
       actionError = caught;
     } finally {

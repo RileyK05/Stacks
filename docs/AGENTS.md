@@ -273,6 +273,12 @@ A store, component or util that exists in both apps lives at the same path
 under each app's `src/lib` (`system.md` § "The web app"). Fix it in both, and
 keep the web copy free of Tauri and desktop-only API routes.
 
+A page that keeps its place in the address (a tab, an open chat) writes it
+with `replaceState(url, { ...page.state, <place> })` inside `untrack`, and
+starts from `placeParam` (`$lib/utils/navigation`), never from
+`page.url.searchParams` alone: Back restores `page.state`, not the shallow
+address. `npm run test:e2e` in `apps/web` covers it.
+
 `apps/desktop/src/lib/api/schema.d.ts` is generated from the backend — never
 hand-edit it; re-run `npm run gen:api` after backend route/schema changes
 (from a live backend, or `python -m scripts.dump_openapi` +

@@ -265,6 +265,8 @@ def test_a_new_confirmation_link_replaces_the_old_one(
     assert web.post("/api/auth/verification/resend").status_code == 403
     too_soon = web.post("/api/auth/verification/resend", headers=_csrf(web))
     assert too_soon.status_code == 429
+    # The wait it names comes from the configured cooldown (60 s).
+    assert re.search(r"try again in (60|59) seconds", too_soon.json()["detail"])
     assert len([m for m in accounts.OUTBOX if "Confirm" in m[1]]) == 1
 
     patient = accounts.load_auth().model_copy(deep=True)

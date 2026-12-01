@@ -1126,9 +1126,10 @@ falls back to the request's origin.
   account whose first link expired could never use credits.
 - `GET /api/courses/{course_id}/archive` (`editions/web/data_api.py`): the
   course as one `.course` file, the format the desktop imports. The owner
-  check comes first; the file is built in its own temporary folder, which
-  is removed however the response ends (sent, abandoned, or never started),
-  and a folder a killed process left is swept by a later download;
+  check comes first; the file is built in its own temporary folder. A
+  response that is sent or abandoned removes it; one the server never
+  starts sending (or a killed process) leaves it for the next download's
+  sweep of folders over an hour old;
   downloads are rate limited per account and IP (`export_per_minute`). `.course` import is not mounted on web: an
   archive is untrusted input and has no plan-aware bound yet.
 
@@ -1148,10 +1149,30 @@ command palette, and trash.
   `GET /study/queue` and `GET /assessments/upcoming`), a keyboard shortcuts
   sheet, and pasting a note as a source (a Markdown file made in the
   browser, uploaded like any other).
+- **A page's place survives links and Back.** A page that keeps its place
+  (course tab and chat, assistant thread, search text) writes it to the
+  address and to `page.state` with `replaceState`, and starts from
+  `placeParam` (`$lib/utils/navigation`): `page.state` first, then the
+  query. SvelteKit's `replaceState` is shallow, so Back navigates to the
+  entry's original URL and restores only `page.state`. The app layout
+  re-creates the page on a link or palette hit to another query of the open
+  path, and on any Back/Forward within it (`reopensPage`). URL-sync effects
+  read the address untracked, so a navigation can't re-run them on the way
+  out. When drafts must save before leaving, Back/Forward is replayed with
+  `history.go` (after SvelteKit's own undo lands), not `goto`. `apps/web/e2e` checks all of this in a browser
+  against a mocked API (CI's `web-app` job). Both apps use the same files.
 - **Browser state belongs to one account.** Recents, panel layouts, the
   assistant panel's thread and unsaved-edit recovery are wiped on sign-out
   and when a different account signs in (`src/lib/localState.ts`). Sign-out
-  ends with a full page load.
+  leaves a "signed out" owner marker, so anything an unloading editor writes
+  after the wipe is wiped at the next sign-in, and ends with a full page
+  load. Storage that throws is treated as empty.
+- **The assistant knows the edition's pages.** `open` (`assistant/tools.py`)
+  sends "settings" to `/account` on web, offers `/today`, and has no course
+  browser there.
+- **Large course downloads stream.** Up to 25 MB stored, the archive is read
+  in the page so a refusal shows as a message; larger courses go to the
+  browser's downloader after a cheap course read renews the session.
 
 **Locally:** `python -m scripts.serve_web` runs the API, the built app and
 the worker on :8001. It keeps data under `runs/web-data`, uses a dev

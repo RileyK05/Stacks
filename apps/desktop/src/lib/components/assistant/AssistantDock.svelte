@@ -40,9 +40,15 @@
       where = '';
       return;
     }
-    void api.GET('/assistant/place', { params: { query } }).then(({ data }) => {
-      if (current) where = data?.label ?? '';
-    });
+    void api
+      .GET('/assistant/place', { params: { query } })
+      .then(({ data }) => {
+        if (current) where = data?.label ?? '';
+      })
+      // Only the "you are here" chip depends on it.
+      .catch(() => {
+        if (current) where = '';
+      });
     return () => {
       current = false;
     };
@@ -61,16 +67,11 @@
     };
   });
 
-  /** Follow a page the assistant opened, keeping this panel beside it. A
-   * different tab of the page that is already open needs a fresh load
-   * (the page reads its tab once), which the saved panel state survives. */
+  /** Follow a page the assistant opened, keeping this panel beside it. The
+   * layout re-creates the page when only its query changes, so another tab
+   * of the open course is an ordinary navigation too. */
   function navigateTo(target: Navigate) {
     const url = new URL(target.href, location.origin);
-    if (url.pathname === location.pathname && url.search !== location.search) {
-      dock.save();
-      location.assign(url.href);
-      return;
-    }
     void goto(url.pathname + url.search);
     if (!matchMedia('(min-width: 1024px)').matches) dock.hide();
   }
