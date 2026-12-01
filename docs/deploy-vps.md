@@ -13,6 +13,7 @@ desktop app is unaffected and still ships through GitHub Releases.
 | HTTPS | Caddy, which gets and renews the Let's Encrypt certificate itself |
 | Deploys | `stacks-deploy.timer`, every two minutes: deploys `main` if it changed |
 | Backups | `stacks-backup.timer`, nightly `pg_dump` to `/var/backups/stacks`, 7 kept |
+| Mail | Postfix, send-only on `127.0.0.1`, with OpenDKIM signing for the domain |
 
 The files are in `deploy/vps/`; `setup.sh` builds a server from scratch and
 is safe to run again.
@@ -79,11 +80,37 @@ and `www` as a `CNAME` to the bare domain. Restore the database with
 `pg_restore -d stacks` from a dump, and put the old encryption key back in
 `/etc/stacks/stacks.env` before the first start.
 
+## Mail
+
+The app sends confirmation, password-reset and "someone used your email"
+messages through `editions/web/mail.py`: SMTP to `STACKS_SMTP_HOST`
+(`127.0.0.1` here), or printed to the log when that isn't set. Postfix
+accepts mail only from this machine, sends over IPv4, and hands every
+message to OpenDKIM, which signs it as the domain (selector `stacks`, key in
+`/etc/opendkim/keys/`). Port 25 is closed to the outside, so nothing can
+relay through the server. Bounces and replies to `no-reply@` go to root's
+mailbox (`/var/mail/root`).
+
+Receivers trust the mail because of four DNS facts, all set once:
+
+| Record | Name | Value |
+|---|---|---|
+| TXT (SPF) | `@` | `v=spf1 ip4:<server IP> -all`: only this server sends for the domain |
+| TXT (DKIM) | `stacks._domainkey` | the public key `setup.sh` prints |
+| TXT (DMARC) | `_dmarc` | `v=DMARC1; p=quarantine; adkim=s; aspf=s` |
+| PTR (reverse DNS) | the server's IP | the domain, set at the VPS provider |
+
+To use a provider instead, set `STACKS_SMTP_HOST`, `STACKS_SMTP_PORT`,
+`STACKS_SMTP_USERNAME`, `STACKS_SMTP_PASSWORD`, `STACKS_SMTP_STARTTLS=1`
+and `STACKS_MAIL_FROM` in `/etc/stacks/stacks.env`, then restart
+`stacks-web`. Check what was sent with `journalctl -u postfix -n 50`
+(`status=sent` means the receiver accepted it).
+
 ## Known gaps
 
-- **Email isn't sent.** Confirmation and password-reset links are printed
-  to the API's log (`journalctl -u stacks-web | grep -i http`). Fine for a
-  private preview, not for strangers signing up.
+- **New-sender reputation.** The server's IP has never sent mail before, so
+  Gmail and Outlook may put early messages in spam until it builds a record.
+  Switching to a mail provider is configuration only (below).
 - **Uploads aren't backed up off the machine.** The nightly dump covers the
   database only; uploaded files sit on the same disk. Hostinger's VPS
   backups cover the whole disk.

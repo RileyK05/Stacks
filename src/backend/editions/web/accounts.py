@@ -13,9 +13,8 @@
 - Failed sign-ins are throttled per normalized email and per client IP.
 - Lookups that happen before anyone is signed in run in the system scope;
   everything else runs as the account itself, under row-level security.
-- Mail goes through `send_mail`. V1 has no email provider (DE-06): the
-  console sender keeps an outbox and prints, and never writes tokens to the
-  logs.
+- Mail goes through `send_mail` (`mail.py`): SMTP when it's configured,
+  otherwise an outbox that prints. A sent message's body is never logged.
 """
 
 from __future__ import annotations
@@ -24,13 +23,13 @@ import base64
 import hashlib
 import hmac
 import secrets
-import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
 from src.backend.common.db import connection
+from src.backend.editions.web import mail
 from src.backend.editions.web.config import load_auth
 from src.backend.ports.actor import Actor, bind, system_scope
 
@@ -189,17 +188,13 @@ def _session(conn: Any, account_id: UUID, client: str, family: UUID) -> Session:
     return Session(access, refresh, account_id, _now() + access_life)
 
 
-# --- mail (V1: console) ---------------------------------------------------------
+# --- mail ------------------------------------------------------------------------
 
-OUTBOX: list[tuple[str, str, str]] = []
+OUTBOX = mail.OUTBOX  # local runs and tests: what would have been sent
 
 
 def send_mail(to: str, subject: str, body: str) -> None:
-    """V1 has no email provider (DE-06). The message is kept in OUTBOX and
-    printed to stderr for local runs; it is never logged, because it can
-    carry a one-time token."""
-    OUTBOX.append((to, subject, body))
-    print(f"[dev mail] to={to} subject={subject}\n{body}\n", file=sys.stderr)
+    mail.send(to, subject, body)
 
 
 # --- throttle --------------------------------------------------------------------
@@ -252,7 +247,9 @@ def register(email: str, password: str, *, verify_url: str) -> None:
             send_mail(
                 email,
                 "Someone tried to create a Stacks account with your email",
-                "If that was you, sign in instead or reset your password.",
+                "Someone tried to create a Stacks account with this email address.\n\n"
+                "If that was you, sign in instead, or reset your password if you've"
+                " forgotten it. If it wasn't you, you can ignore this email.\n",
             )
             return
         account_id = uuid4()
@@ -269,7 +266,14 @@ def register(email: str, password: str, *, verify_url: str) -> None:
         )
         conn.commit()
     _seed_identity(account_id)
-    send_mail(email, "Confirm your Stacks email", f"{verify_url}?token={token}")
+    hours = load_auth().tokens.verify_email_hours
+    send_mail(
+        email,
+        "Confirm your Stacks email",
+        f"Confirm your email to start using Stacks:\n\n{verify_url}?token={token}\n\n"
+        f"The link works once and expires in {hours} hours. If you didn't sign up,"
+        " you can ignore this email.\n",
+    )
 
 
 def _seed_identity(account_id: UUID) -> None:
@@ -413,7 +417,14 @@ def request_password_reset(email: str, *, reset_url: str) -> None:
             timedelta(minutes=load_auth().tokens.reset_password_minutes),
         )
         conn.commit()
-    send_mail(email, "Reset your Stacks password", f"{reset_url}?token={token}")
+    minutes = load_auth().tokens.reset_password_minutes
+    send_mail(
+        email,
+        "Reset your Stacks password",
+        f"Reset your Stacks password:\n\n{reset_url}?token={token}\n\n"
+        f"The link works once and expires in {minutes} minutes. If you didn't ask"
+        " for this, ignore this email; your password stays the same.\n",
+    )
 
 
 def reset_password(token: str, new: str) -> None:

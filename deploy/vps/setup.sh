@@ -105,6 +105,47 @@ sshd -t && systemctl try-reload-or-restart ssh
 say "Automatic security updates and fail2ban"
 systemctl enable -q --now unattended-upgrades fail2ban
 
+say "Outgoing mail: send-only Postfix, signed with DKIM"
+# Postfix takes mail only from this machine (the app) and sends over IPv4,
+# the address SPF and reverse DNS name. OpenDKIM signs every message for
+# $DOMAIN, so receivers can tell it really came from here. Port 25 stays
+# closed to the outside: nothing can relay through this server.
+echo "postfix postfix/main_mailer_type select Internet Site" | debconf-set-selections
+echo "postfix postfix/mailname string $DOMAIN" | debconf-set-selections
+apt-get install -y -qq postfix opendkim opendkim-tools >/dev/null
+postconf -e \
+  "myhostname = $DOMAIN" "myorigin = $DOMAIN" \
+  "mydestination = \$myhostname, localhost" \
+  "inet_interfaces = loopback-only" "inet_protocols = ipv4" \
+  "smtp_tls_security_level = may" \
+  "milter_default_action = accept" "milter_protocol = 6" \
+  "smtpd_milters = inet:127.0.0.1:8891" "non_smtpd_milters = inet:127.0.0.1:8891"
+# Bounces and replies to no-reply land in root's local mailbox (/var/mail/root).
+grep -q '^no-reply:' /etc/aliases || echo 'no-reply: root' >> /etc/aliases
+newaliases
+install -d -o opendkim -g opendkim -m 750 /etc/opendkim /etc/opendkim/keys
+if [[ ! -f /etc/opendkim/keys/stacks.private ]]; then
+  opendkim-genkey -b 2048 -d "$DOMAIN" -s stacks -D /etc/opendkim/keys
+  chown opendkim:opendkim /etc/opendkim/keys/stacks.*
+  chmod 600 /etc/opendkim/keys/stacks.private
+fi
+cat > /etc/opendkim.conf <<EOF
+# Sign outgoing mail for $DOMAIN (setup.sh writes this file).
+Syslog yes
+UMask 007
+Mode s
+Domain $DOMAIN
+Selector stacks
+KeyFile /etc/opendkim/keys/stacks.private
+Canonicalization relaxed/simple
+OversignHeaders From
+Socket inet:8891@127.0.0.1
+PidFile /run/opendkim/opendkim.pid
+UserID opendkim
+EOF
+systemctl enable -q opendkim && systemctl restart opendkim postfix
+grep -q '^STACKS_SMTP_HOST=' "$ENV_FILE" || echo 'STACKS_SMTP_HOST=127.0.0.1' >> "$ENV_FILE"
+
 say "First deploy (installs packages and builds the site; several minutes)"
 FORCE=1 bash "$APP/deploy/vps/deploy.sh"
 systemctl enable -q --now stacks-deploy.timer stacks-backup.timer
@@ -115,3 +156,9 @@ echo "Add at your DNS provider for $DOMAIN:"
 echo "  A      @     $IP"
 echo "  CNAME  www   $DOMAIN"
 echo "Caddy gets the HTTPS certificate on its own once those resolve."
+echo
+echo "For mail (each a TXT record):"
+echo "  TXT    @                  v=spf1 ip4:$IP -all"
+echo "  TXT    stacks._domainkey  $(tr -d '\n\t"' < /etc/opendkim/keys/stacks.txt | sed -E 's/.*\( *(.*) *\).*/\1/; s/ +/ /g')"
+echo "  TXT    _dmarc             v=DMARC1; p=quarantine; adkim=s; aspf=s"
+echo "And set the server's reverse DNS (PTR) to $DOMAIN at the VPS provider."
