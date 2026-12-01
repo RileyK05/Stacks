@@ -36,16 +36,14 @@
       loading = true;
       error = null;
       try {
-        const { data, error: err } = await api.GET('/courses/{course_id}/probes/latest', {
+        const { data } = await api.GET('/courses/{course_id}/probes/latest', {
           params: { path: { course_id: courseId } }
         });
         if (data) openProbe(data);
-        else if (err) {
-          const status = (err as { status?: number }).status;
-          if (status !== 404) throw err;
-        }
       } catch (caught) {
-        error = caught;
+        // The client throws on every failed request; "no probe yet" is the
+        // ordinary first visit, not an error.
+        if ((caught as { status?: number }).status !== 404) error = caught;
       } finally {
         loading = false;
       }

@@ -15,6 +15,10 @@ function origin(): string {
   return typeof location === 'undefined' ? 'http://localhost' : location.origin;
 }
 
+function cookies(): string {
+  return typeof document === 'undefined' ? '' : document.cookie;
+}
+
 async function refresh(): Promise<boolean> {
   const response = await fetch(`${origin()}/api/auth/refresh`, {
     method: 'POST',
@@ -34,17 +38,23 @@ function signInAgain(): void {
 const sessionFetch = createSessionFetch({
   fetch: (request) => fetch(request),
   refresh,
-  cookies: () => document.cookie,
+  cookies,
   onExpired: signInAgain
 });
 
 const shared = {
   credentials: 'same-origin' as const,
-  authorize: (request: Request) => addCsrf(request, document.cookie),
+  authorize: (request: Request) => addCsrf(request, cookies()),
   fetch: sessionFetch
 };
 
 export const api = createApiClient<paths>({ baseUrl: () => `${origin()}/api`, ...shared });
 export const auth = createApiClient<AuthPaths>({ baseUrl: () => `${origin()}/api/auth`, ...shared });
+
+/** A plain GET for bytes the typed client doesn't model (page images, the
+ * calendar file). Same cookies and the same one-time session renewal. */
+export function authorizedGet(path: string): Promise<Response> {
+  return sessionFetch(new Request(`${origin()}/api${path}`, { credentials: 'same-origin' }));
+}
 
 export type Schemas = import('./schema').components['schemas'];

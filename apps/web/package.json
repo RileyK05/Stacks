@@ -9,15 +9,17 @@
     "build": "vite build",
     "preview": "vite preview",
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
-    "test": "tsx --test --test-concurrency=1 src/lib/csrf.test.ts src/lib/limits.test.ts src/lib/session.test.ts src/lib/next.test.ts src/lib/loopback.test.ts",
+    "test": "tsx --test --test-concurrency=1 src/lib/csrf.test.ts src/lib/limits.test.ts src/lib/session.test.ts src/lib/next.test.ts src/lib/loopback.test.ts src/lib/localState.test.ts src/lib/utils/agenda.test.ts src/lib/utils/search.test.ts src/lib/utils/weeks.test.ts src/lib/utils/assessments.test.ts src/lib/utils/assistant.test.ts src/lib/utils/transcript.test.ts src/lib/stores/artifactDrafts.test.ts src/lib/stores/mindMap.test.ts src/lib/stores/workspaceRecovery.behavior.test.mjs src/lib/stores/artifactRecovery.behavior.test.mjs src/lib/stores/chat.behavior.test.mjs src/lib/stores/practice.behavior.test.mjs src/lib/stores/quizSessionScope.behavior.test.mjs src/lib/stores/mapStudy.behavior.test.mjs",
     "gen:api": "tsx scripts/gen-api.ts"
   },
   "dependencies": {
     "@fontsource-variable/fraunces": "^5.3.0",
     "@fontsource-variable/inter": "^5.3.0",
+    "@fontsource-variable/jetbrains-mono": "^5.3.0",
     "@stacks/api-client": "*",
     "@stacks/content": "*",
-    "@stacks/ui": "*"
+    "@stacks/ui": "*",
+    "highlight.js": "^11.12.0"
   },
   "devDependencies": {
     "@sveltejs/adapter-static": "^3.0.8",

@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { goto } from '$app/navigation';
   import { onMount } from 'svelte';
   import Badge from '@stacks/ui/Badge.svelte';
   import Button from '@stacks/ui/Button.svelte';
@@ -89,7 +88,7 @@
       await auth.POST('/password', { body: { current, new: next } });
       // Changing the password signs out every session, this one included.
       forgetAccount();
-      await goto('/login', { replaceState: true });
+      location.assign('/login');
     } catch (err) {
       passwordError = err instanceof Error ? err.message : String(err);
     } finally {
