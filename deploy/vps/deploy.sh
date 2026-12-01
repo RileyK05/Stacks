@@ -28,13 +28,15 @@ trap 'echo "$NEW" > "$STATE/failed"; echo "deploy of ${NEW:0:7} failed" >&2' ERR
 as_stacks git reset -q --hard "$NEW"
 
 # Python packages: the core and web dependencies, pinned by constraints.txt.
-as_stacks "$VENV/bin/python" - <<'PY' > /tmp/stacks-requirements.txt
-import pathlib, tomllib
+# The stacks user writes the list itself, so it can always read it back.
+REQS=/home/stacks/requirements.txt
+as_stacks "$VENV/bin/python" - "$REQS" <<'PY'
+import pathlib, sys, tomllib
 project = tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]
-print("\n".join(project["dependencies"] + project["optional-dependencies"]["web"]))
+deps = project["dependencies"] + project["optional-dependencies"]["web"]
+pathlib.Path(sys.argv[1]).write_text("\n".join(deps) + "\n")
 PY
-as_stacks uv pip install -q --python "$VENV/bin/python" \
-  -r /tmp/stacks-requirements.txt -c constraints.txt
+as_stacks uv pip install -q --python "$VENV/bin/python" -r "$REQS" -c constraints.txt
 
 # The web app: its API types are generated from the backend, then built.
 as_stacks "$VENV/bin/python" -m scripts.dump_openapi --edition web

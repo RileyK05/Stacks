@@ -65,23 +65,26 @@ runuser -u postgres -- psql -qtAc "SELECT 1 FROM pg_database WHERE datname='stac
 
 say "App settings ($ENV_FILE)"
 if [[ ! -f $ENV_FILE ]]; then
-  umask 027
-  # A Fernet key: 32 random bytes, URL-safe base64. Created once, never shown.
-  KEY=$(openssl rand -base64 32 | tr '+/' '-_')
-  cat > "$ENV_FILE" <<EOF
+  # In a subshell so the tight umask doesn't leak into later steps.
+  (
+    umask 027
+    # A Fernet key: 32 random bytes, URL-safe base64. Created once, never shown.
+    KEY=$(openssl rand -base64 32 | tr '+/' '-_')
+    cat > "$ENV_FILE" <<EOF
 APP_ENV=production
 STACKS_PG_DSN=postgresql:///stacks?host=/var/run/postgresql
 STACKS_KEY_ENCRYPTION_KEY=$KEY
 STACKS_PUBLIC_URL=https://$DOMAIN
 APP_DATA_DIR=$DATA
 EOF
+  )
   chown root:stacks "$ENV_FILE" && chmod 640 "$ENV_FILE"
-  unset KEY
 fi
 
 say "Services, timers and Caddy"
 install -m 644 "$HERE"/systemd/*.service "$HERE"/systemd/*.timer /etc/systemd/system/
 sed "s/{DOMAIN}/$DOMAIN/g" "$HERE/Caddyfile" > /etc/caddy/Caddyfile
+chmod 644 /etc/caddy/Caddyfile
 systemctl daemon-reload
 systemctl enable -q stacks-migrate stacks-web stacks-worker
 systemctl reload-or-restart caddy
