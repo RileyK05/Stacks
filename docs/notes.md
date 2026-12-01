@@ -5232,3 +5232,26 @@ the synced classes. Lessons worth keeping:
   route that answered 409 instead of 404 for another owner's course: check
   the owner before anything else.
 
+
+### 2026-12-01 — The web edition goes live on one server
+
+- **Hosting is decided by memory and disk, not price tags.** The search
+  models need ~0.7 GB and uploads live on disk (DE-06), which rules out
+  512 MB platform dynos with wiped disks. Azure for Students in a school
+  tenant can be locked by the school's management group ("ResourceRestricted").
+  One VPS with `deploy/vps/` fits all of it.
+- **A deploy script that updates itself must re-run itself.** bash keeps
+  executing the copy it opened, so after `git reset` the old script ran on;
+  `deploy.sh` now re-execs once on the new version.
+- **Sandboxing surfaces hidden filesystem reads.** `ProtectHome=yes` broke
+  startup because config defaults probe `~/Downloads`; the services' home is
+  now the data folder.
+- **Scope a tight umask to the file that needs it.** A `umask 027` for the
+  secrets file leaked into later steps and made the next files unreadable to
+  the app's user.
+- **Health checks must hit a public route.** `/api/health` needs an account
+  on the web edition; the deploy check uses the front page.
+- **Self-hosted mail works but starts in spam.** Postfix plus DKIM with SPF,
+  DKIM and DMARC passing still landed in Gmail's spam on day one: a new IP
+  and domain have no reputation. The app speaks plain SMTP, so moving to a
+  provider is configuration only.
