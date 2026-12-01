@@ -35,3 +35,9 @@ trust_forwarded_for = false
 # that cost money or invite guessing.
 proxy_per_minute = 30
 auth_per_minute = 20
+# The shortest wait between two confirmation emails to one account, so the
+# "send it again" button can't be used to flood an inbox.
+verification_resend_seconds = 60
+# Course downloads per minute, per account and per client IP. Each one reads
+# and zips every file in the course.
+export_per_minute = 6

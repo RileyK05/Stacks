@@ -14,6 +14,7 @@ import logging
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -63,7 +64,14 @@ def web(
 
     from cryptography.fernet import Fernet
     from src.backend import ports
-    from src.backend.editions.web import accounts, auth_api, config, identity, proxy
+    from src.backend.editions.web import (
+        accounts,
+        auth_api,
+        config,
+        data_api,
+        identity,
+        proxy,
+    )
     from src.backend.editions.web.app import create_web_app
 
     _reset_postgres(_pg_schema, str(uuid.uuid4()))
@@ -73,7 +81,7 @@ def web(
     monkeypatch.setenv("STACKS_PLATFORM_ANTHROPIC_KEY", "platform-test-key")
     fast = config.load_auth().model_copy(deep=True)
     fast.passwords.scrypt_n = 1024
-    for module in (accounts, auth_api, identity, proxy):
+    for module in (accounts, auth_api, data_api, identity, proxy):
         monkeypatch.setattr(module, "load_auth", lambda fast=fast: fast)
     identity.LIMITER.reset()
     accounts.OUTBOX.clear()
@@ -241,6 +249,63 @@ def test_changing_the_password_signs_out_every_session(web: TestClient) -> None:
         ).status_code
         == 401
     )
+
+
+def test_a_new_confirmation_link_replaces_the_old_one(
+    web: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from src.backend.editions.web import accounts
+
+    _sign_up(web, "late@example.edu", verify=False)
+    first = _token_from_outbox("Confirm")
+    _sign_in(web, "late@example.edu")
+    assert web.get("/api/auth/me").json()["email_verified"] is False
+
+    # Not without the CSRF token, and not twice in a row.
+    assert web.post("/api/auth/verification/resend").status_code == 403
+    too_soon = web.post("/api/auth/verification/resend", headers=_csrf(web))
+    assert too_soon.status_code == 429
+    assert len([m for m in accounts.OUTBOX if "Confirm" in m[1]]) == 1
+
+    patient = accounts.load_auth().model_copy(deep=True)
+    patient.rate_limits.verification_resend_seconds = 1
+    monkeypatch.setattr(accounts, "load_auth", lambda: patient)
+    monkeypatch.setattr(
+        accounts, "_now", lambda: datetime.now(UTC) + timedelta(seconds=5)
+    )
+    sent = web.post("/api/auth/verification/resend", headers=_csrf(web))
+    assert sent.status_code == 202, sent.text
+    to, _, body = accounts.OUTBOX[-1]
+    assert to == "late@example.edu"
+    second = _token_from_outbox("Confirm")
+    assert second != first and "testserver/verify?token=" in body
+
+    # Only the newest link works, and it works once.
+    assert web.post("/api/auth/verify", json={"token": first}).status_code == 400
+    assert web.post("/api/auth/verify", json={"token": second}).status_code == 200
+    assert web.get("/api/auth/me").json()["email_verified"] is True
+    again = web.post("/api/auth/verification/resend", headers=_csrf(web))
+    assert again.status_code == 409
+
+
+def test_a_confirmation_link_can_only_be_resent_by_its_own_account(
+    web: TestClient,
+) -> None:
+    assert web.post("/api/auth/verification/resend").status_code in (401, 403)
+    _sign_up(web, "owner@example.edu", verify=False)
+    _sign_up(web, "other@example.edu")
+    _sign_in(web, "other@example.edu")
+    # A signed-in account can't name whose email is mailed: there is no body.
+    response = web.post(
+        "/api/auth/verification/resend",
+        headers=_csrf(web),
+        json={"email": "owner@example.edu"},
+    )
+    assert response.status_code == 409
+    from src.backend.editions.web import accounts
+
+    mailed = [m for m in accounts.OUTBOX if m[0] == "owner@example.edu"]
+    assert len(mailed) == 1
 
 
 def test_password_reset_by_email(web: TestClient) -> None:
@@ -636,6 +701,112 @@ def test_an_upload_over_the_cloud_storage_cap_is_refused(
     )
     assert big.status_code == 413
     assert len(web.get(f"/api/courses/{course}/sources").json()) == 1
+
+
+def test_a_course_downloads_as_a_course_file_only_for_its_owner(
+    web: TestClient, tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import io
+    import json
+    import tempfile
+    import zipfile
+
+    from src.backend.editions.web import data_api, identity
+
+    # Exports are built under a folder this test can inspect afterwards.
+    exports = tmp_path / "exports"
+    exports.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(exports))
+
+    _sign_up(web, "keeper@example.edu")
+    _sign_in(web, "keeper@example.edu")
+    course = web.post(
+        "/api/courses", json={"name": "BIOL 201: Cells"}, headers=_csrf(web)
+    ).json()["course_id"]
+    uploaded = web.post(
+        f"/api/courses/{course}/sources",
+        files={"file": ("membrane.txt", b"The membrane is a bilayer.", "text/plain")},
+        headers=_csrf(web),
+    )
+    assert uploaded.status_code == 201, uploaded.text
+    artifact = web.post(
+        f"/api/courses/{course}/artifacts",
+        json={"kind": "doc", "title": "Study sheet"},
+        headers=_csrf(web),
+    )
+    assert artifact.status_code == 201, artifact.text
+
+    response = web.get(f"/api/courses/{course}/archive")
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"] == data_api.MEDIA_TYPE
+    assert ".course" in response.headers["content-disposition"]
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+        assert manifest["format"] == "stacks/course"
+        assert manifest["name"] == "BIOL 201: Cells"
+        [source] = manifest["sources"]
+        assert source["filename"] == "membrane.txt"
+        assert archive.read(source["path"]) == b"The membrane is a bilayer."
+        notebook = json.loads(archive.read("notebook.json"))
+        assert "Study sheet" in json.dumps(notebook)
+    # Nothing is left on the server once the download has been sent.
+    assert list(exports.iterdir()) == []
+
+    # Another account: the course is not found, and nothing is built.
+    web.post("/api/auth/logout", headers=_csrf(web))
+    _sign_up(web, "stranger@example.edu")
+    _sign_in(web, "stranger@example.edu")
+    assert web.get(f"/api/courses/{course}/archive").status_code == 404
+    assert list(exports.iterdir()) == []
+
+    # Each download zips the whole course, so they are rate limited.
+    web.post("/api/auth/logout", headers=_csrf(web))
+    _sign_in(web, "keeper@example.edu")
+    identity.LIMITER.reset()
+    allowed = data_api.load_auth().rate_limits.export_per_minute
+    codes = [
+        web.get(f"/api/courses/{course}/archive").status_code
+        for _ in range(allowed + 1)
+    ]
+    assert codes == [200] * allowed + [429]
+    assert list(exports.iterdir()) == []
+
+
+def test_an_abandoned_or_orphaned_course_download_leaves_no_file(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+    import tempfile
+    import time
+
+    from src.backend.editions.web import data_api
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+
+    # A client that stops reading: the generator is closed part-way.
+    folder = tmp_path / f"{data_api.FOLDER_PREFIX}abandoned"
+    folder.mkdir()
+    archive = folder / "Course.course"
+    archive.write_bytes(b"x" * (data_api.CHUNK_BYTES * 2 + 5))
+    stream = data_api.stream_then_remove(archive, folder)
+    assert len(next(stream)) == data_api.CHUNK_BYTES
+    stream.close()
+    assert not folder.exists()
+
+    # A killed process leaves its folder; a later download sweeps it once it
+    # is old, and leaves a fresh one (a download in progress) and anything
+    # that isn't an export alone.
+    orphan = tmp_path / f"{data_api.FOLDER_PREFIX}orphan"
+    fresh = tmp_path / f"{data_api.FOLDER_PREFIX}fresh"
+    unrelated = tmp_path / "upload-123.tmp"
+    for path in (orphan, fresh, unrelated):
+        path.mkdir()
+    old = time.time() - data_api.STALE_AFTER_SECONDS - 60
+    os.utime(orphan, (old, old))
+    os.utime(unrelated, (old, old))
+    data_api.sweep_stale_exports()
+    assert not orphan.exists()
+    assert fresh.exists() and unrelated.exists()
 
 
 def test_the_worker_indexes_each_accounts_upload_as_that_account(

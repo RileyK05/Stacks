@@ -1119,6 +1119,40 @@ falls back to the request's origin.
 - `GET /api/account/keys/providers`: the providers an own key is used for,
   meaning the ones the tier routes to.
 
+- `POST /api/auth/verification/resend`: a fresh confirmation link for the
+  signed-in, unconfirmed account. The address is always the account's own.
+  Earlier links stop working, and one email goes out per
+  `verification_resend_seconds` (`configs/auth.toml`). Without it, an
+  account whose first link expired could never use credits.
+- `GET /api/courses/{course_id}/archive` (`editions/web/data_api.py`): the
+  course as one `.course` file, the format the desktop imports. The owner
+  check comes first; the file is built in its own temporary folder, which
+  is removed however the response ends (sent, abandoned, or never started),
+  and a folder a killed process left is swept by a later download;
+  downloads are rate limited per account and IP (`export_per_minute`). `.course` import is not mounted on web: an
+  archive is untrusted input and has no plan-aware bound yet.
+
+**The study workspace (2026-12-01).** The web app has the desktop library's
+pages for everything the web API serves: library overview, course workspace
+(streamed chat with source scoping, side panel, sources, assessments,
+artifacts, memory), source viewer, artifact pages, practice, flashcards,
+mind maps, cold probes, progress, the study assistant, search with the
+command palette, and trash.
+- **Copies, same paths.** `apps/web/src/lib/{stores,components,utils}` holds
+  copies of the desktop's files at the same relative paths, with their
+  behavior tests. They differ only where the browser does: exports are
+  downloads, the plan picks the model, plan refusals render as limits, and
+  desktop-only features are absent. Until the copies move into a shared
+  package, a fix lands in both.
+- **Web only:** `/today` (the cross-course study queue and dated work, from
+  `GET /study/queue` and `GET /assessments/upcoming`), a keyboard shortcuts
+  sheet, and pasting a note as a source (a Markdown file made in the
+  browser, uploaded like any other).
+- **Browser state belongs to one account.** Recents, panel layouts, the
+  assistant panel's thread and unsaved-edit recovery are wiped on sign-out
+  and when a different account signs in (`src/lib/localState.ts`). Sign-out
+  ends with a full page load.
+
 **Locally:** `python -m scripts.serve_web` runs the API, the built app and
 the worker on :8001. It keeps data under `runs/web-data`, uses a dev
 encryption key there, and prints email links to the console.

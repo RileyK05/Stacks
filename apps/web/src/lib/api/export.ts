@@ -1,4 +1,6 @@
+import { ApiError } from '@stacks/api-client/errors';
 import { api } from './client';
+import { authorizedGet } from './index';
 
 // Exports on web are browser downloads: the server renders the file and the
 // browser saves it wherever the user keeps downloads.
@@ -90,4 +92,15 @@ export function downloadInBrowser(file: ExportFile): void {
 export async function deliverExport(file: ExportFile): Promise<SavedExport> {
   downloadInBrowser(file);
   return { path: file.filename, filename: file.filename };
+}
+
+/** The whole course as one `.course` file: every source, chat and study
+ * material, in the format the desktop app opens. The file is read into
+ * memory before the browser saves it, which is what lets a refusal (a rate
+ * limit, a damaged file) be shown as a message instead of saved as a file. */
+export async function downloadCourse(courseId: string, courseName: string): Promise<SavedExport> {
+  const response = await authorizedGet(`/courses/${courseId}/archive`);
+  if (!response.ok) throw await ApiError.fromResponse(response);
+  const file = await responseFile(response, await response.blob(), `${courseName || 'course'}.course`);
+  return deliverExport(file);
 }

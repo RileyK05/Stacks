@@ -8,6 +8,7 @@
   import Monogram from '@stacks/ui/Monogram.svelte';
   import Spinner from '@stacks/ui/Spinner.svelte';
   import AssistantDock from '$lib/components/assistant/AssistantDock.svelte';
+  import VerifyEmailBanner from '$lib/components/VerifyEmailBanner.svelte';
   import { currentAccount, loadAccount, signOut } from '$lib/account.svelte';
   import { status } from '$lib/errors';
   import { dock } from '$lib/stores/assistantDock.svelte';
@@ -346,13 +347,7 @@
     {/if}
 
     <main class={`min-w-0 transition-[padding] duration-200 ${docked ? 'lg:pr-[400px]' : ''}`}>
-      {#if !me.email_verified}
-        <div class="border-b border-warning/40 bg-warning-soft">
-          <p class="mx-auto max-w-5xl px-4 py-2 text-sm text-warning-text sm:px-8">
-            Confirm your email to start using Stacks credits. The link is in your inbox.
-          </p>
-        </div>
-      {/if}
+      {#if !me.email_verified}<VerifyEmailBanner email={me.email} />{/if}
       <div
         class={`mx-auto px-4 pb-16 ${wide ? 'max-w-[1680px] pt-5 sm:px-6' : 'max-w-5xl pt-6 sm:px-8 sm:pt-10'}`}
       >

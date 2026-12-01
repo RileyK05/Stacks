@@ -151,6 +151,28 @@ def verify(payload: TokenIn) -> dict[str, str]:
     return {"detail": "email confirmed"}
 
 
+@router.post(
+    "/verification/resend",
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(_rate), Depends(csrf_guard)],
+)
+def resend_verification(request: Request) -> dict[str, str]:
+    """A fresh confirmation link for the signed-in account. The address is
+    the account's own, never one from the request."""
+    actor = web_actor(request)
+    try:
+        accounts.resend_verification(
+            actor.owner_id, verify_url=_site(request) + "/verify"
+        )
+    except accounts.AlreadyVerifiedError as err:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(err)) from err
+    except accounts.ResendTooSoonError as err:
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, str(err)) from err
+    except accounts.AuthError as err:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, str(err)) from err
+    return {"detail": "a new confirmation link is on its way"}
+
+
 @router.post("/login", response_model=SessionView, dependencies=[Depends(_rate)])
 def login(payload: Credentials, request: Request, response: Response) -> SessionView:
     try:

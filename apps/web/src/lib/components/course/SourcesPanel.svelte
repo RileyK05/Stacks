@@ -13,6 +13,7 @@
   import { toast } from '$lib/stores/toast.svelte';
   import { formatBytes } from '@stacks/ui/format';
   import { humanize, plural } from '@stacks/ui/labels';
+  import { NOTE_MAX_CHARS, noteFile, noteProblem } from '$lib/utils/noteFile';
   import { formatWeeks, parseWeeks, sameWeeks, weekOriginLabel } from '$lib/utils/weeks';
 
   type SourceView =
@@ -165,6 +166,32 @@
       pendingFiles = [];
       // A timed-out request can still have committed the file locally.
       void onchanged().catch(() => undefined);
+    }
+  }
+
+  // A note typed or pasted here is uploaded as a Markdown file: handy on a
+  // phone, or for a professor's email that was never a file.
+  let noteOpen = $state(false);
+  let noteTitle = $state('');
+  let noteText = $state('');
+  let noteError = $state('');
+
+  async function addNote(event: SubmitEvent) {
+    event.preventDefault();
+    if (uploading) return;
+    const draft = { title: noteTitle, text: noteText };
+    const problem = noteProblem(draft);
+    if (problem) {
+      noteError = problem;
+      return;
+    }
+    noteError = '';
+    await uploadFiles([noteFile(draft)]);
+    if (!uploadError) {
+      noteTitle = '';
+      noteText = '';
+      noteOpen = false;
+      toast('Note added. It is being indexed.');
     }
   }
 
@@ -349,6 +376,51 @@
         </div>
         <input bind:this={fileInput} type="file" multiple accept=".pdf,.docx,.pptx,.xlsx,.txt,.md,.markdown,.csv,.json,.xml,.yaml,.yml,.vtt,.srt,.ipynb,.py,.js,.ts,.tsx,.jsx,.java,.c,.h,.cpp,.cc,.cs,.go,.rs,.rb,.php,.r,.sql,.sh,.tex,.html,.css" class="hidden" onchange={onFilePicked} />
       </div>
+    </div>
+    <div class="mt-4">
+      {#if !noteOpen}
+        <button
+          type="button"
+          class="inline-flex items-center gap-1.5 text-[13px] font-medium text-accent-text hover:underline"
+          onclick={() => (noteOpen = true)}
+        >
+          <Icon name="sticky-note" class="h-4 w-4" /> Or paste a note
+        </button>
+      {:else}
+        <form class="flex flex-col gap-3 rounded-xl border border-line bg-surface-2/50 p-4" onsubmit={addNote}>
+          <div class="flex items-center justify-between gap-3">
+            <p class="text-sm font-medium text-fg">Paste a note</p>
+            <button
+              type="button"
+              class="rounded-lg p-1 text-muted hover:bg-surface-2 hover:text-fg"
+              aria-label="Close the note form"
+              onclick={() => (noteOpen = false)}
+            >
+              <Icon name="x" class="h-4 w-4" />
+            </button>
+          </div>
+          <input
+            bind:value={noteTitle}
+            maxlength={120}
+            placeholder="Title, e.g. Week 3 lecture notes"
+            aria-label="Note title"
+            class="h-10 rounded-lg border border-line-strong bg-surface px-3 text-sm text-fg placeholder:text-subtle focus:border-accent focus:outline-none"
+          />
+          <textarea
+            bind:value={noteText}
+            rows={7}
+            maxlength={NOTE_MAX_CHARS}
+            placeholder="Type or paste text: lecture notes, an announcement, a study sheet. Markdown works."
+            aria-label="Note text"
+            class="rounded-lg border border-line-strong bg-surface px-3 py-2 text-sm leading-relaxed text-fg placeholder:text-subtle focus:border-accent focus:outline-none"
+          ></textarea>
+          {#if noteError}<p class="text-sm text-danger-text" role="alert">{noteError}</p>{/if}
+          <div class="flex items-center justify-between gap-3">
+            <p class="text-xs text-subtle">Saved as a Markdown file in this course, then indexed like any upload.</p>
+            <Button type="submit" size="sm" loading={uploading} disabled={!noteText.trim()}>Add note</Button>
+          </div>
+        </form>
+      {/if}
     </div>
     {#if uploadError}<div class="mt-4"><ErrorBanner error={uploadError} /></div>{/if}
     {#if statusNotice}<p class="mt-3 text-sm text-muted" role="status">{statusNotice}</p>{/if}

@@ -3,6 +3,7 @@
   import { beforeNavigate, goto, replaceState } from '$app/navigation';
   import { page } from '$app/state';
   import { api } from '$lib/api/client';
+  import { downloadCourse } from '$lib/api/export';
   import type { paths } from '$lib/api/schema';
   import Button from '@stacks/ui/Button.svelte';
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
@@ -407,6 +408,22 @@
     }
   }
 
+  let downloading = $state(false);
+
+  async function download() {
+    if (!course || downloading) return;
+    downloading = true;
+    actionError = null;
+    try {
+      const saved = await downloadCourse(courseId, course.name);
+      toast(`Downloaded ${saved.filename}. The Stacks desktop app opens it with Import.`);
+    } catch (caught) {
+      actionError = caught;
+    } finally {
+      downloading = false;
+    }
+  }
+
   async function moveToTrash() {
     if (
       !(await confirmDialog({
@@ -501,6 +518,9 @@
         </Button>
         <Button variant="ghost" size="sm" onclick={startRename}>
           <Icon name="pencil" class="h-4 w-4" /> Rename
+        </Button>
+        <Button variant="ghost" size="sm" onclick={download} loading={downloading} title="Save this course as one .course file: every source, chat and study material">
+          <Icon name="download" class="h-4 w-4" /> Download
         </Button>
         <Button variant="ghost" size="sm" onclick={moveToTrash} class="text-danger-text hover:bg-danger-soft hover:text-danger-text">
           <Icon name="trash" class="h-4 w-4" /> Delete

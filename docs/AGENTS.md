@@ -131,6 +131,7 @@ apps/            # npm workspaces (root package.json + one root package-lock.jso
   desktop/         # SvelteKit + TS SPA; full library + optional companion
     src-tauri/     # Tauri shell: primary library, on-demand companion, backend
   web/             # SvelteKit + TS SPA for the hosted edition; built static, served at /
+                   # src/lib/{stores,components,utils} mirror the desktop's paths (copies)
 src/backend/sync/ # core: what syncs (tables.py), the engine, linking, one desktop round
 packages/        # shared frontend packages (npm workspaces; never import an app or Tauri)
   ui/              # @stacks/ui: presentational components + tokens.css
@@ -267,6 +268,10 @@ Office add-in (run from `src/office-addin/`):
 npm run check    # Office.js API type-check
 npm test         # pane bridge logic
 ```
+
+A store, component or util that exists in both apps lives at the same path
+under each app's `src/lib` (`system.md` § "The web app"). Fix it in both, and
+keep the web copy free of Tauri and desktop-only API routes.
 
 `apps/desktop/src/lib/api/schema.d.ts` is generated from the backend — never
 hand-edit it; re-run `npm run gen:api` after backend route/schema changes
