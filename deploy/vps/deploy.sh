@@ -59,7 +59,8 @@ systemctl restart stacks-migrate
 systemctl restart stacks-web stacks-worker
 
 for _ in $(seq 1 30); do
-  if curl -fsS http://127.0.0.1:8000/api/health >/dev/null; then
+  # The site's front page: public, and served by the API process itself.
+  if curl -fsS http://127.0.0.1:8000/ >/dev/null; then
     echo "$NEW" > "$STATE/deployed"
     rm -f "$STATE/failed"
     echo "deployed ${NEW:0:7}"
