@@ -145,7 +145,6 @@ desktop app works exactly as before without an account.
 - [apps/desktop/README.md](apps/desktop/README.md): frontend and Tauri shell
 - [apps/web/README.md](apps/web/README.md): the hosted web app
 - [docs/deploy-vps.md](docs/deploy-vps.md): how webstacks.app runs (one Ubuntu server, deploys itself from `main`)
-- [docs/deploy-azure.md](docs/deploy-azure.md): deploying the web app to Azure
 
 ## License
 
