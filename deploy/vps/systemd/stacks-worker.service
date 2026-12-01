@@ -9,6 +9,8 @@ User=stacks
 Group=stacks
 WorkingDirectory=/opt/stacks
 EnvironmentFile=/etc/stacks/stacks.env
+# The app looks for ~/Downloads (for exports); keep home inside its data folder.
+Environment=HOME=/var/lib/stacks
 ExecStart=/opt/stacks-venv/bin/python -m src.backend.editions.web.worker
 Restart=always
 RestartSec=5

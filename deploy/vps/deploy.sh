@@ -26,6 +26,12 @@ fi
 echo "deploying ${NEW:0:7}"
 trap 'echo "$NEW" > "$STATE/failed"; echo "deploy of ${NEW:0:7} failed" >&2' ERR
 as_stacks git reset -q --hard "$NEW"
+# This script may have just changed: bash keeps running the old copy it
+# opened, so start over once on the version this commit carries.
+if [[ -z "${STACKS_DEPLOY_REEXEC:-}" ]]; then
+  trap - ERR
+  STACKS_DEPLOY_REEXEC=1 FORCE=1 exec bash "$APP/deploy/vps/deploy.sh"
+fi
 
 # Python packages: the core and web dependencies, pinned by constraints.txt.
 # The stacks user writes the list itself, so it can always read it back.
@@ -43,6 +49,10 @@ as_stacks "$VENV/bin/python" -m scripts.dump_openapi --edition web
 as_stacks npm ci --no-audit --no-fund --loglevel=error
 as_stacks npm run -s gen:api --workspace stacks-web
 as_stacks npm run -s build --workspace stacks-web
+
+# Service files ship with the code, so a fix to them deploys like any other.
+install -m 644 deploy/vps/systemd/*.service deploy/vps/systemd/*.timer /etc/systemd/system/
+systemctl daemon-reload
 
 # Migrations run once, then both processes restart on the new code.
 systemctl restart stacks-migrate

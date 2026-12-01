@@ -10,6 +10,8 @@ User=stacks
 Group=stacks
 WorkingDirectory=/opt/stacks
 EnvironmentFile=/etc/stacks/stacks.env
+# The app looks for ~/Downloads (for exports); keep home inside its data folder.
+Environment=HOME=/var/lib/stacks
 ExecStart=/opt/stacks-venv/bin/python -m uvicorn src.backend.editions.web.app:create_web_app --factory --host 127.0.0.1 --port 8000
 Restart=always
 RestartSec=5
