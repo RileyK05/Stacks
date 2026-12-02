@@ -170,9 +170,14 @@ def build_installer() -> list[Path]:
         shutil.rmtree(bundle)
     configs = ["--config", str(BUNDLE_CONFIG)]
     if signing_enabled():
+        # With no password, `tauri build` stops at a password prompt no one
+        # can answer (CI, or a piped local run) and hangs; fail instead.
+        if not os.environ.get("TAURI_SIGNING_PRIVATE_KEY_PASSWORD"):
+            raise SystemExit(
+                "TAURI_SIGNING_PRIVATE_KEY is set but "
+                "TAURI_SIGNING_PRIVATE_KEY_PASSWORD isn't (docs/desktop-updates.md)"
+            )
         configs += ["--config", UPDATER_CONFIG]
-        # A key made without a password still needs the variable present.
-        os.environ.setdefault("TAURI_SIGNING_PRIVATE_KEY_PASSWORD", "")
     subprocess.run(
         [
             npm,

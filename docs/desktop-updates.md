@@ -65,21 +65,28 @@ install itself.
 
 - **Public key:** in `apps/desktop/src-tauri/tauri.conf.json`
   (`plugins.updater.pubkey`). Built into every copy.
-- **Private key:** `~/.tauri/stacks-updater.key` on the machine that made it
-  (no password), and the `TAURI_SIGNING_PRIVATE_KEY` repository secret the
-  release workflow signs with. A tag build fails if the secret is missing,
-  so a release can never go out that installed copies can't verify.
+- **Private key:** `~/.tauri/stacks-updater.key` on the machine that made it,
+  encrypted with the password in `~/.tauri/stacks-updater.password`. The
+  release workflow signs with two repository secrets,
+  `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. A tag
+  build fails if either is missing, so a release can never go out that
+  installed copies can't verify.
+- **The password isn't optional.** `tauri build` treats an empty password as
+  "ask", and stops at a prompt nobody can answer; `build_desktop` refuses to
+  start without one instead.
 
-**Keep a copy of the private key somewhere safe (a password manager).**
+**Keep a copy of the private key and its password somewhere safe (a
+password manager).**
 If it's lost, installed copies refuse every update signed with a new key,
 and everyone has to download a new version by hand once. If it leaks,
 someone could sign an update: make a new key, release a version with the
 new public key, and replace the secret.
 
-To set or replace the secret (from the repository folder):
+To set or replace the secrets:
 
 ```powershell
 Get-Content -Raw $HOME\.tauri\stacks-updater.key | gh secret set TAURI_SIGNING_PRIVATE_KEY --repo RileyK05/Stacks
+Get-Content -Raw $HOME\.tauri\stacks-updater.password | gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD --repo RileyK05/Stacks
 ```
 
 ## Local builds
@@ -89,6 +96,7 @@ installers with no update files, fine for trying a build. With the key:
 
 ```powershell
 $env:TAURI_SIGNING_PRIVATE_KEY = Get-Content -Raw $HOME\.tauri\stacks-updater.key
+$env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = Get-Content -Raw $HOME\.tauri\stacks-updater.password
 .venv/Scripts/python -m scripts.build_desktop --collect dist
 ```
 

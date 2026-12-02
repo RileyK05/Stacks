@@ -124,10 +124,14 @@ def test_with_the_key_tauri_makes_signed_update_files(
     monkeypatch.setattr(build_desktop.sys, "platform", "linux")
     monkeypatch.setattr(build_desktop.subprocess, "run", recording_run)
 
+    # Without the password Tauri would hang at a prompt: refuse up front.
+    with pytest.raises(SystemExit, match="PASSWORD"):
+        build_desktop.build_installer()
+    assert commands == []
+
+    monkeypatch.setenv("TAURI_SIGNING_PRIVATE_KEY_PASSWORD", "test-password")
     build_desktop.build_installer()
     assert build_desktop.UPDATER_CONFIG in commands[0]
-    # A key made without a password still needs the variable present.
-    assert build_desktop.os.environ["TAURI_SIGNING_PRIVATE_KEY_PASSWORD"] == ""
 
     # The update file exists but nothing signed it: the build must fail.
     with pytest.raises(SystemExit, match="isn't signed"):

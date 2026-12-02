@@ -63,7 +63,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDM0MjA5QzlFMzUwODhDMjIKUldRaWpBZzFucHdnTkF4YU1nU0tQUUVaWEZhMHdwOXZ6UGc3RTNDcTFNVk0zZnBDYWFaUXUwdk0K",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDZDMDlGMDczQzIzMTQ0ODUKUldTRlJESENjL0FKYkV3KzRxZ2FKOW5Yb2t5eWZyQjlveHduTUZOZlVrVTJpaGlUN0U2OWxOUHQK",
       "endpoints": [
         "https://github.com/RileyK05/Stacks/releases/latest/download/latest.json"
       ],
