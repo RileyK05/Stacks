@@ -3,7 +3,6 @@ from __future__ import annotations
 from uuid import UUID, uuid4
 
 import numpy as np
-import pytest
 from src.backend.common.db import connection
 from src.backend.common.embeddings_config import load_embedding_policy
 from src.backend.common.queries import get
@@ -13,9 +12,6 @@ from src.backend.rag.config import load_policy
 from src.backend.retrieval import funnel
 from src.backend.retrieval.funnel import Candidate
 from tests.factories import add_chunk, chunk_source_locator, make_course
-
-# Runs on both dialects: SQLite and the web edition's Postgres (phase 3).
-pytestmark = pytest.mark.usefixtures("dialect")
 
 
 def _chunks(count: int = 3) -> tuple[UUID, list[UUID], list[UUID]]:

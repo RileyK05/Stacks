@@ -6,9 +6,7 @@ with the provider's real token counts. A check gates and never reserves:
 an in-flight call is never cut off (decision C-63).
 
 Desktop counts only the user's own optional monthly cloud budget: local
-models are free, and own-key spend is the user's own money. The web edition
-meters platform credits against tier budgets and the global circuit
-breaker (docs/plan-dual-edition.md, "Cost-based tiers").
+models are free, and own-key spend is the user's own money.
 """
 
 from __future__ import annotations

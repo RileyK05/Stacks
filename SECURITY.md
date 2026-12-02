@@ -1,8 +1,7 @@
 # Security policy
 
-Stacks is open source and runs in two editions: a desktop app that keeps
-everything on your own machine, and a hosted web app. Both are built from
-this repository.
+Stacks is an open-source desktop app that keeps everything on your own
+machine.
 
 ## Reporting a vulnerability
 
@@ -17,13 +16,13 @@ before anything is disclosed.
 
 ## In scope
 
-- Anything that lets one account read or change another account's data
-  (courses, sources, chats, study records, keys).
-- Authentication, session or token flaws.
-- Ways to spend platform model credits or storage beyond an account's
-  limits.
-- Code execution, SSRF or path traversal through uploads, sync or the
-  assistant's tools.
+- Anything that lets another program or website on the machine reach the
+  app's local API, its data or the user's saved keys (the per-launch app
+  token, CORS, the Office bridge).
+- Code execution, SSRF or path traversal through uploads, course imports,
+  the course browser or the assistant's tools.
+- A tampered update being installed (updates are signed; see
+  `docs/desktop-updates.md`).
 - A secret committed to this repository.
 
 ## Out of scope
@@ -31,12 +30,8 @@ before anything is disclosed.
 - Findings that need an already-compromised device or OS account (the
   desktop app trusts the user's own machine by design).
 - Rate-limit or denial-of-service reports without a concrete impact.
-- Self-hosted deployments configured against the documented defaults.
 
 ## How the project handles secrets
 
-No credential is ever committed. API keys live in the OS keychain on
-desktop and in environment configuration on the server, and production
-refuses to start with a missing or default secret. Every commit is scanned
-(`scripts/scan_secrets.py`, plus gitleaks in CI). The full set of security
-rules is in `docs/plan-dual-edition.md`.
+No credential is ever committed. API keys live in the OS keychain. Every
+commit is scanned (`scripts/scan_secrets.py`, plus gitleaks in CI).

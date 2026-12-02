@@ -15,9 +15,6 @@ from src.backend.common import (
 )
 from src.backend.common.db import connection
 
-# Runs on both dialects: SQLite and the web edition's Postgres (phase 3).
-pytestmark = pytest.mark.usefixtures("dialect")
-
 
 def _course(name: str = "Course") -> UUID:
     return courses_repo.create_course(name).course_id
@@ -95,8 +92,7 @@ def test_purge_due_respects_retention() -> None:
     assert courses_repo.get_any_course(kept) is not None
 
 
-# Walks sqlite_master; on Postgres the same FK cascades come from the baseline.
-@pytest.mark.sqlite_only
+# Walks sqlite_master for every table hanging off a course.
 def test_purge_removes_every_derived_row_and_the_files() -> None:
     """The cascade is the purge: build a row in every table hanging off a
     course, purge, and require that nothing referencing it survives except
@@ -315,9 +311,7 @@ def test_course_memory_refresh_updates_updated_at_not_created_at() -> None:
 
 
 def _sweep(**kwargs):  # type: ignore[no-untyped-def]
-    """The sweep runs where maintenance runs it: in the system scope. On
-    Postgres it refuses anywhere else (row-level security would hide every
-    row and make every stored file look orphaned)."""
+    """The sweep runs where maintenance runs it: in the system scope."""
     from src.backend.ports.actor import system_scope
 
     with system_scope():

@@ -14,9 +14,6 @@ from src.backend.rag.segment import segment, windows
 from src.backend.retrieval.funnel import keyword_seam
 from tests.factories import insert_source, make_course
 
-# Runs on both dialects: SQLite and the web edition's Postgres (phase 3).
-pytestmark = pytest.mark.usefixtures("dialect")
-
 
 def _extracted(text: str) -> ExtractedSource:
     return ExtractedSource(

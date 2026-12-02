@@ -1,9 +1,7 @@
 """Named secrets: provider API keys, Canvas credentials, tokens.
 
-Desktop keeps them in the OS credential store. The web edition keeps
-platform keys in its environment and encrypts users' own keys at rest
-(security rule 13). Either way a secret never enters a log, a response
-body after it is saved, or the repository.
+Desktop keeps them in the OS credential store. A secret never enters a
+log, a response body after it is saved, or the repository.
 """
 
 from __future__ import annotations

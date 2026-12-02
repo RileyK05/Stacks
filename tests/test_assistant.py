@@ -22,9 +22,6 @@ from src.backend.common import chat_stream, conversations_repo, provider, provid
 from src.backend.common.providers import ProviderChoice, TaskClass
 from tests.factories import add_chunk, chunk_source_locator
 
-# Runs on both dialects: SQLite and the web edition's Postgres (phase 3).
-pytestmark = pytest.mark.usefixtures("dialect")
-
 TODAY = date.today()
 
 
@@ -415,28 +412,11 @@ def test_open_moves_the_student_unless_a_file_suggested_it(client, monkeypatch) 
     assert linked["navigate"]["auto"] is False
 
 
-def test_open_only_offers_pages_this_edition_has(client, monkeypatch) -> None:
-    from dataclasses import replace
-
-    from src.backend import ports
-
+def test_open_reaches_settings(client, monkeypatch) -> None:
     thread_id = _thread(client)
     Script(monkeypatch, assistant=[])
     desktop = _say(client, thread_id, "take me to settings")["reply"]["navigate"]
     assert desktop["href"] == "/settings"
-
-    # The web app has an Account page instead of Settings, and no browser.
-    desktop_edition = ports.active()
-    monkeypatch.setattr(ports, "active", lambda: replace(desktop_edition, name="web"))
-    web = _say(client, thread_id, "take me to settings")["reply"]["navigate"]
-    assert web == {"href": "/account", "label": "your Account", "auto": True}
-    from src.backend.assistant import tools
-
-    assert "browser" not in tools.course_views()
-    assert tools.app_pages()["today"] == ("/today", "Today")
-    hrefs = [href for href, _ in tools.app_pages().values()]
-    assert not any(href.startswith("/settings") for href in hrefs)
-    assert all("browser" not in suffix for suffix, _ in tools.course_views().values())
 
 
 def test_make_saves_the_tutors_work_and_opens_it(client, monkeypatch) -> None:

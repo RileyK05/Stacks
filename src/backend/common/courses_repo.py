@@ -22,7 +22,7 @@ from src.backend.common.db import connection, json_ids, utc_now
 from src.backend.common.lifecycle_config import load_lifecycle_policy
 from src.backend.common.queries import get
 from src.backend.common.schemas.identity import Course
-from src.backend.ports.actor import Actor, bind, in_system_scope, system_scope
+from src.backend.ports.actor import Actor, bind, system_scope
 
 _FILE = "courses"
 logger = logging.getLogger(__name__)
@@ -213,10 +213,7 @@ def sweep_storage_orphans(*, limit: int = 100, min_age: timedelta) -> list[UUID]
             return False
 
     # These reads must see every owner's rows: anything they miss looks
-    # orphaned and is deleted. So they run in the system scope, and on an
-    # engine with row-level security nothing else may call the sweep.
-    if ports.database().dialect != "sqlite" and not in_system_scope():
-        raise RuntimeError("the orphan sweep must run in the system scope")
+    # orphaned and is deleted. So they run in the system scope.
     with system_scope(), connection() as conn:
         db_course_ids = {
             UUID(str(row["course_id"]))

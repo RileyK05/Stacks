@@ -2,7 +2,7 @@
   "name": "stacks-monorepo",
   "version": "0.3.1",
   "private": true,
-  "description": "Stacks workspaces: apps/desktop (Tauri), apps/web, and the packages they share.",
+  "description": "Stacks workspaces: apps/desktop (Tauri) and its shared packages.",
   "workspaces": [
     "apps/*",
     "packages/*"

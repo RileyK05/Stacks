@@ -26,9 +26,6 @@ from src.backend.tutor.workspace import extract_workspace_items
 from tests.factories import add_chunk, chunk_source_locator, make_course
 from tests.test_compose import _candidates
 
-# Runs on both dialects: SQLite and the web edition's Postgres (phase 3).
-pytestmark = pytest.mark.usefixtures("dialect")
-
 
 def sample_map():
     return {

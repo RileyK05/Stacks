@@ -21,9 +21,6 @@ from src.backend.retrieval.rerank import select_for_generation
 from src.backend.tutor.chat import ChatContext, retrieval_query
 from tests.factories import insert_chunk, insert_source, make_course
 
-# Runs on both dialects: SQLite and the web edition's Postgres (phase 3).
-pytestmark = pytest.mark.usefixtures("dialect")
-
 POLICY = RoutePolicy(
     enabled=True,
     label_kinds=("table", "figure", "fig", "equation", "eq", "chapter"),

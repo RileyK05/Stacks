@@ -1,8 +1,0 @@
-node_modules/
-.svelte-kit/
-build/
-.env
-src/lib/api/schema.d.ts
-src/lib/api/auth-schema.d.ts
-test-results/
-playwright-report/

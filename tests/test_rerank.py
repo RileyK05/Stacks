@@ -7,9 +7,6 @@ from src.backend.retrieval.config import RerankPolicy, load_rerank_policy
 from src.backend.retrieval.funnel import LABEL, Candidate
 from src.backend.retrieval.rerank import NothingAboveFloorError, select_for_generation
 
-# Runs on both dialects: SQLite and the web edition's Postgres (phase 3).
-pytestmark = pytest.mark.usefixtures("dialect")
-
 
 def _candidate(text: str, index: int) -> Candidate:
     return Candidate(

@@ -275,13 +275,10 @@ def _generate(
     key = cls.value + (
         choice.model_dump_json() if choice is not None and not bigger else ""
     )
-    router = ports.active().route_model
     endpoint = operation.endpoint(
         key,
         lambda: (
-            router(task, cls, choice, bigger)
-            if router is not None
-            else providers.resolve_choice(choice)
+            providers.resolve_choice(choice)
             if choice is not None and not bigger
             else providers.resolve(cls)
         ),
@@ -300,9 +297,7 @@ def _generate(
         else:
             message = "no model provider configured — choose one in Settings"
         raise ProviderUnavailableError(message)
-    # A routed call (the web edition's tier router) never falls back to a
-    # local model: a server has none, and the tier chose the model.
-    pinned = bigger or choice is not None or router is not None
+    pinned = bigger or choice is not None
     interactive = providers.task_class(task) is not providers.TaskClass.BACKGROUND
     fell_back = key in operation.local_fallbacks
     try:
@@ -558,7 +553,7 @@ def request_body(
             if profile and profile.temperature is not None
             else defaults.temperature
         ),
-        "max_tokens": generation.max_output_tokens(
+        "max_tokens": (
             generation.output_allowance()
             or (profile.max_output_tokens if profile else None)
             or defaults.max_output_tokens
@@ -972,7 +967,7 @@ def anthropic_request(
         }
     request: dict[str, Any] = {
         "model": endpoint.model,
-        "max_tokens": generation.max_output_tokens(
+        "max_tokens": (
             generation.output_allowance()
             or (profile.max_output_tokens if profile else None)
             or defaults.max_output_tokens

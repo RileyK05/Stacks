@@ -15,12 +15,10 @@ on ONNX Runtime. See `docs/project.md` for the product plan and
 `docs/system.md` for the current local architecture. Read them before making
 structural decisions.
 
-**Two editions are being built over this core** (2026-11-29): the desktop
-app above, plus a hosted web app (accounts, Postgres, platform credits, cloud
-sync of the courses a user chooses). The architecture, security rules and
-phases are in `docs/plan-dual-edition.md`; the V1 task list, stop rules and
-progress are in `docs/plan-v1-goal.md`. Until a phase lands, the desktop
-behavior described here is what ships.
+A hosted web edition (accounts, Postgres, platform credits, sync) was built
+over this core on 2026-11-29 and removed on 2026-12-01: a free hosted tier
+can't pay for itself. It survives at the `archive/web-edition` tag. Stacks is
+the desktop app only; the ports and per-row owners it left are kept (below).
 
 > The durable docs (this file, `project.md`, `system.md`, `notes.md`, and
 > `DECISIONS.md`) all live in `docs/`. `notes.md` is an append-only
@@ -43,11 +41,9 @@ behavior described here is what ships.
    way to measure whether it regressed. Prefer boring, verifiable baselines over
    clever-but-unverifiable ones.
 4. **The user owns their data.** On desktop, everything lives in their local
-   database and data folder, and nothing leaves it unless they turn on cloud
-   sync for a course. The default model runs on their machine; a cloud
-   provider (their own key, or platform credits) is used only if they choose
-   one, with a one-time disclosure. On web, an account's data is visible to
-   that account alone. No auto-solving graded work.
+   database and data folder. The default model runs on their machine; a
+   cloud provider (with their own key) is used only if they choose one, with
+   a one-time disclosure. No auto-solving graded work.
 5. **ML earns its role.** Begin with retrieval, structure, and simple baselines.
    Add models/fine-tuning only for a documented, versioned baseline failure.
 6. **Destruction leaves a distilled record.** A deleted course sits in the
@@ -107,7 +103,7 @@ src/
     office_reader/ # read-only Office text readers (package / OCR / scrape)
     api/           # FastAPI routers including companion, conversations, artifacts
     ports/         # what the core runs on: database, secrets, blobs, jobs, costs, Actor, Edition
-    editions/      # adapters + app shape per edition (desktop = default; web = hosted)
+    editions/      # the desktop edition: its adapters and the routers it mounts
     main.py        # ASGI app built from the active edition: the API at /api
     serve.py       # the backend process the desktop shell runs
     version.py     # app name + version (scripts/set_version.py)
@@ -130,13 +126,10 @@ src/
 apps/            # npm workspaces (root package.json + one root package-lock.json)
   desktop/         # SvelteKit + TS SPA; full library + optional companion
     src-tauri/     # Tauri shell: primary library, on-demand companion, backend
-  web/             # SvelteKit + TS SPA for the hosted edition; built static, served at /
-                   # src/lib/{stores,components,utils} mirror the desktop's paths (copies)
-src/backend/sync/ # core: what syncs (tables.py), the engine, linking, one desktop round
 packages/        # shared frontend packages (npm workspaces; never import an app or Tauri)
   ui/              # @stacks/ui: presentational components + tokens.css
   content/         # @stacks/content: sanitize/render model output, DocEditor
-  api-client/      # @stacks/api-client: ApiError + createApiClient (pluggable auth)
+  api-client/      # @stacks/api-client: ApiError + createApiClient
 tests/           # pytest; mirrors src/backend/ layout
 runs/            # experiment + eval logs — GITIGNORED
 docs/
@@ -163,47 +156,26 @@ frontend are separate codebases; frontend talks to backend only via its API.
   `common/migrations/` — never edit an applied migration (baseline: 001).
   Never hold a write transaction across a slow step (model call, parsing):
   SQLite has one writer.
-- **Tenancy (migration 036, `system.md` § "Tenancy and sync metadata"):**
+- **Owners (migration 036, `system.md` § "Owners and actors"):** every row
+  carries the one local owner, and ownership checks keep a model-supplied
+  id from reaching another root's rows.
   - A query that looks up an aggregate root (course, assistant thread,
     note) by id, or that spans roots, filters `owner_id = current_owner()`.
   - A route touches children only after its root's owner-checked lookup.
     A streaming route does that check before the stream starts.
   - A query whose ids come from a model (assistant tools) checks the row's
     own `owner_id`.
-  - A new table gets an `owner_id` column with its owner-default trigger
-    and, if it syncs, change-log triggers.
+  - A new table gets an `owner_id` column with its owner-default trigger.
   - A row validated into a strict record or a portable export goes
     through `db.without_owner`.
   - `tests/test_cross_tenant.py` must keep passing. It covers a new route
     automatically.
-- **Two dialects (`system.md` § "Postgres"):** queries are written for
-  SQLite and run on Postgres through `editions/web/postgres.py`.
-  - A query the translator can't carry gets an override in
-    `common/queries/postgres/`. `tests/test_postgres.py` names any that
-    need one.
-  - A new SQLite migration gets a Postgres twin with the same number in
-    `common/migrations/postgres/`.
-  - A test module that touches shared data opts in to both dialects
-    (`pytestmark = pytest.mark.usefixtures("dialect")`).
-  - The Postgres half needs `STACKS_TEST_PG_DSN` for a non-superuser role
-    (set in `.env` locally).
-- **Sync (`system.md` § "Sync and desktop sign-in"):**
-  - **New tables must be classified.** A new table that a sync trigger
-    logs must be added to `sync/tables.py` (key, order, parent, or
-    device-only). `tests/test_sync.py` fails until it is.
-  - **Device-local values stay out of sync.** A value that only means
-    something on one device (a file path, a rowid) goes in
-    `LOCAL_COLUMNS`.
-  - **Never trust pushed data.** The hub never takes an owner, a column
-    name or a table name from a push without checking it against the actor
-    and the live schema.
-- **Background work (`system.md` § "The web edition"):** a loop that spans
-  owners enters `ports.actor.system_scope()` only to find its work, then
-  binds the job's owner (`bind`) to do it.
+- **Background work:** a loop that spans owners enters
+  `ports.actor.system_scope()` only to find its work, then binds the job's
+  owner (`bind`) to do it.
   - Requests never enter the system scope.
   - A thread you start must run in a copy of the current context
-    (`contextvars.copy_context().run`), or it acts for nobody, and on
-    Postgres sees nothing.
+    (`contextvars.copy_context().run`), or it acts for nobody.
   - Anything that deletes "what the database doesn't know about" (the
     orphan sweep) must run in the system scope.
 - **Config:** tunable/versioned parameters in `configs/`, not hardcoded.
@@ -249,10 +221,7 @@ llama-server, download models, or read other apps' model folders.
 
 Frontend: npm workspaces (`apps/*`, `packages/*`). Run `npm install` once in
 the repo root; dependencies are hoisted into the root `node_modules`. The
-web app's commands (`npm run check`, `npm test`, `npm run build`, `npm run
-gen:api`) run from `apps/web/` (see its README); `python -m
-scripts.serve_web` runs it locally. The desktop app's commands run from
-`apps/desktop/` (see its README):
+desktop app's commands run from `apps/desktop/` (see its README):
 
 ```
 npm run check    # svelte-check typecheck/diagnostics (must pass)
@@ -269,15 +238,11 @@ npm run check    # Office.js API type-check
 npm test         # pane bridge logic
 ```
 
-A store, component or util that exists in both apps lives at the same path
-under each app's `src/lib` (`system.md` § "The web app"). Fix it in both, and
-keep the web copy free of Tauri and desktop-only API routes.
-
 A page that keeps its place in the address (a tab, an open chat) writes it
 with `replaceState(url, { ...page.state, <place> })` inside `untrack`, and
 starts from `placeParam` (`$lib/utils/navigation`), never from
 `page.url.searchParams` alone: Back restores `page.state`, not the shallow
-address. `npm run test:e2e` in `apps/web` covers it.
+address.
 
 `apps/desktop/src/lib/api/schema.d.ts` is generated from the backend — never
 hand-edit it; re-run `npm run gen:api` after backend route/schema changes

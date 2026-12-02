@@ -5334,3 +5334,33 @@ the synced classes. Lessons worth keeping:
   (`apps/web/e2e`) pinned it. It fails 5 of 6 on the pre-fix pages.
 - **The desktop copies had every one of these bugs.** The same files fixed
   in both apps; the desktop app itself (Tauri) was not run.
+
+### 2026-12-01 — The web edition comes out; the desktop updates itself
+
+- **A hosted tier has to pay for itself from day one.** The web edition was
+  viable only while student hosting credits and free API credits made it
+  cost nothing. When that changed, every part of it (accounts, metering,
+  sync, the server) became a cost with no income, so it was removed whole
+  rather than kept half-alive. It survives at the `archive/web-edition` tag;
+  the server went to a project that pays for itself.
+- **Remove a feature's hooks, not just its folders.** Besides `apps/web`,
+  `editions/web` and `sync/`, the web edition had reached into the core:
+  a model-routing hook on `Edition`, a per-task output cap in
+  `generation`, a "Stacks account" provider preset, a sync-blob body limit,
+  the backups clearing the sync log, and edition checks in the assistant's
+  page list. Each was harmless with the web edition gone, but dead
+  branches in a public repo are surface nobody maintains.
+- **Applied migrations stay; a new one undoes their effect.** 036/037 are
+  in users' databases and can't be deleted. Migration 038 drops the 120
+  sync triggers and the change-log and tombstone tables. The `owner_id`
+  columns stay: dropping a column from some 40 tables that triggers
+  reference is riskier than leaving one constant value, and the ownership
+  checks built on them still keep model-supplied ids honest.
+- **Kept on purpose:** the ports and the desktop edition behind them. They
+  stop the core importing the keychain or SQLite directly and let tests
+  swap adapters; that's worth having with one edition.
+- **Desktop releases are versions, not deploys.** CI on a push now runs
+  only the Linux backend checks; the three-system gate and installers run
+  when a version is tagged, in one workflow with one draft. Installed
+  copies update themselves from the newest published release, signed with
+  a minisign key (`docs/desktop-updates.md`).

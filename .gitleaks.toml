@@ -15,7 +15,7 @@ paths = [
   '''^constraints\.txt$''',
 ]
 # Matched against the whole line, so a fixture line marked
-# `scan-secrets: allow` (the CI-only Postgres DSN) is skipped, as it is by
+# `scan-secrets: allow` (a deliberate test fixture) is skipped, as it is by
 # scripts/scan_secrets.py.
 regexTarget = "line"
 regexes = [

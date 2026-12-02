@@ -64,9 +64,8 @@ def process_batch(
     try:
         while attempted < limit and (should_stop is None or not should_stop()):
             # Claiming spans every owner's queue (the system scope); the job
-            # itself then runs as the source's owner, so row-level security
-            # applies to everything it reads and writes (web edition). On
-            # the desktop both are the one local owner.
+            # itself then runs as the source's owner (on the desktop both
+            # are the one local owner).
             with system_scope(), connection() as conn:
                 _release_stale_claims(conn)
                 _fail_exhausted_claims(conn)

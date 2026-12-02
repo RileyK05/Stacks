@@ -18,19 +18,6 @@ default_model = "minicpm5-2b"
 requires_key = false
 disclosure = false
 
-# Stacks credits from the signed-in web account (phase 7): calls go to the
-# web proxy, which picks the model by the account's plan and meters them.
-# The key is the account's own short-lived token and the address is the
-# account's server, both filled in by the desktop when signed in; this
-# base_url is unused. When the week's credits run out the proxy answers
-# 429 and the call falls back to the local model.
-[presets.stacks_account]
-label = "Stacks account (your plan's credits)"
-base_url = ""
-default_model = "stacks-plan"
-requires_key = true
-disclosure = true
-
 [presets.openai]
 label = "OpenAI"
 base_url = "https://api.openai.com/v1"

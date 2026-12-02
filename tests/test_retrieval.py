@@ -25,9 +25,6 @@ from tests.factories import (
     set_source_status,
 )
 
-# Runs on both dialects: SQLite and the web edition's Postgres (phase 3).
-pytestmark = pytest.mark.usefixtures("dialect")
-
 QUERY = "when did we use linearity"
 
 

@@ -1,8 +1,7 @@
 # Desktop releases and updates
 
-The desktop app ships in versions, not from every push: the web edition
-deploys itself from `main` (docs/deploy-vps.md), the desktop app only when
-you release one. Installed copies then update themselves.
+The desktop app ships in versions, not from every push: only when you
+release one. Installed copies then update themselves.
 
 ## Releasing a version
 
@@ -17,8 +16,8 @@ you release one. Installed copies then update themselves.
 4. Check the draft, then **publish** it. Installed copies only see an update
    once it's published.
 
-Ordinary pushes and pull requests run CI on Linux only, without the desktop
-shell. To run the full set by hand: Actions → CI → Run workflow, tick
+Ordinary pushes and pull requests run the backend checks on Linux only,
+without the desktop shell. To run the full set by hand: Actions → CI → Run workflow, tick
 "all_platforms". Actions → Release → Run workflow builds installers as
 workflow artifacts without releasing anything.
 

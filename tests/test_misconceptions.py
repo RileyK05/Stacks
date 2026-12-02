@@ -5,16 +5,12 @@ from __future__ import annotations
 
 import json
 
-import pytest
 from src.backend.common import provider
 from src.backend.common.db import connection
 from src.backend.common.schemas.learning import PracticeQuestion
 from src.backend.student_model import learning, short_answer_judge
 from tests.factories import add_chunk, make_course
 from tests.test_learning import _submit, _suite, _target
-
-# Runs on both dialects: SQLite and the web edition's Postgres (phase 3).
-pytestmark = pytest.mark.usefixtures("dialect")
 
 
 def _short_suite(course_id, chunk):

@@ -1,8 +1,9 @@
 # System design
 
-Updated 2026-10-04. This document describes the current local-first desktop
-system. Hosted accounts, Postgres, enrollment, tiers, and shared courses were
-retired and remain only in git history.
+Updated 2026-12-01. This document describes the current local-first desktop
+system. Hosted accounts, Postgres, tiers and sync were tried twice (retired
+2026-09-25, and the web edition of 2026-11-29 removed on 2026-12-01) and
+remain only in git history (`archive/web-edition`).
 
 ## 1. Product shape
 
@@ -62,7 +63,10 @@ process.
 ### Editions and ports
 
 The backend is assembled from the active **edition**
-(`src/backend/ports/edition.py`). An edition is one bundle of:
+(`src/backend/ports/edition.py`). The desktop edition is the only one; the
+ports keep the core free of desktop specifics and let tests swap adapters.
+(A hosted web edition used them from 2026-11-29 until it was removed on
+2026-12-01; see the `archive/web-edition` tag.) An edition is one bundle of:
 - **adapters:** `database`, `secrets`, `blobs`, `jobs`, `costs`;
 - **what the API mounts:** routers plus the request dependencies that gate
   them;
@@ -71,9 +75,7 @@ The backend is assembled from the active **edition**
 - **lifecycle:** startup and shutdown steps.
 
 `create_api()` mounts exactly the edition's routers, and the lifespan runs
-its startup steps, then its services, then its shutdown steps. A router an
-edition doesn't list is never imported or mounted, so no flag can enable a
-desktop-only feature elsewhere.
+its startup steps, then its services, then its shutdown steps.
 
 The desktop edition (`editions/desktop`) is the default, and nothing opts
 in to it:
@@ -90,12 +92,11 @@ in to it:
 Adapters look their seam up at call time, so a monkeypatched seam in a test
 also takes effect through the port. The core packages (`ingest`, `rag`,
 `retrieval`, `graph`, `artifacts`, `student_model`, `tutor`, `assistant`,
-`memory`, `evals`) use only the ports. They never import `keyring`,
+`evals`) use only the ports. They never import `keyring`,
 `sqlite3`, the keychain module or an edition, never call storage's file
 functions, and never read a data-folder setting.
 `scripts/check_core_imports.py` (run by `tests/test_core_imports.py`)
-enforces this. The web edition (`editions/web`) supplies its own adapters
-behind the same ports (`docs/plan-dual-edition.md`).
+enforces this.
 
 ## 3. Data and storage
 
@@ -103,11 +104,11 @@ SQLite is the source of truth. Connections enable WAL, foreign keys, and FTS5.
 Raw SQL lives in `src/backend/common/queries/`; append-only migrations live in
 `src/backend/common/migrations/`.
 
-### Tenancy and sync metadata (migration 036)
+### Owners and actors (migration 036)
 
-- **Identity.** `app_settings` holds `identity.local_owner_id` and
-  `identity.device_id`, each created once. Backups and restores always
-  keep both keys: every row refers to the owner.
+- **Identity.** `app_settings` holds `identity.local_owner_id`, created
+  once. Backups and restores always keep it: every row refers to the
+  owner.
 - **Owners on every row.** Every table except `app_settings` and
   `schema_migrations` has an `owner_id`.
   - Existing rows were backfilled with the local owner.
@@ -121,7 +122,7 @@ Raw SQL lives in `src/backend/common/queries/`; append-only migrations live in
     *async* dependency, so the binding reaches sync endpoints run in the
     threadpool.
   - Background work runs unbound.
-- **Ownership checks (security rule 5).**
+- **Ownership checks.**
   - Aggregate roots (a course, an assistant thread, a note) are read only
     through owner-checked lookups: `get_active`, `get_thread`,
     `active_course_exists` and the like. So `require_course` answers 404
@@ -147,323 +148,9 @@ Raw SQL lives in `src/backend/common/queries/`; append-only migrations live in
 - **`passage_containers` stay immutable.** Their guard trigger allows
   exactly one update: the one-time owner stamp, with every other column
   unchanged.
-- **Sync bookkeeping.** `change_log` (insert/update/delete per row key,
-  with owner and device) and `tombstones` are filled by triggers on the
-  synced classes only: authored, write-once derived and external mirror
-  (`docs/plan-dual-edition.md`).
-  - They record only while `app_settings` has `sync.linked`, so a desktop
-    that never signs in writes nothing extra.
-  - Backup copies and restores clear both tables, because they are this
-    device's unsent state.
-  - A re-inserted key clears its tombstone.
-
-### Sync and desktop sign-in (phase 7)
-
-The web database is the hub and each desktop a spoke with its full SQLite
-copy (`src/backend/sync/`, a core package: it reaches the database only
-through ports).
-
-**Desktop sign-in** (`editions/desktop/account.py`,
-`editions/web/accounts.py`) uses an authorization code with PKCE through a
-loopback redirect (RFC 8252).
-1. Settings → Stacks account opens `{server}/desktop-signin` with a
-   challenge, a random state, and the desktop backend's own
-   `/auth/callback`.
-2. The signed-in browser approves (`POST /api/auth/desktop/authorize`,
-   which takes the CSRF token, accepts loopback redirects only, and issues a
-   5-minute, single-use, hashed code).
-3. The callback, which is outside `/api` and carries no app token, accepts
-   only a state this backend issued. It trades code plus verifier for a
-   desktop session (`/api/auth/desktop/token`; a failed try burns the
-   code).
-4. The refresh token goes to the OS keyring. The access token is kept in
-   memory only.
-
-Sign-out revokes the session on the server, deletes the keyring entry and
-unlinks. `STACKS_SERVER_URL` sets the server; the default is the local dev
-server on :8001.
-
-**Linking** (`sync/linking.py`) runs in one transaction:
-- every local row is re-owned to the account id;
-- `identity.local_owner_id` becomes the account id;
-- the desktop gets a fresh device id, because a copied data folder would
-  otherwise share one;
-- `sync.linked` turns the change-log triggers on.
-
-It's the same for a new account and for one with web data: rows are keyed
-by UUIDs and merge on the next pull. Sync state lives in `app_settings`:
-cursors, cloud courses (DE-04: none until switched on), and courses kept
-local and why.
-
-**The round** (`sync/client.py`) is push, then pull:
-- **Push.** The change log since the last acknowledged sequence goes up,
-  compacted to one change per row (first position, latest state), only for
-  cloud courses. A course switched on is snapshotted into the log first.
-- **Pull.** The hub's change log since the server cursor comes down, except
-  this device's own changes. It's applied with `sync.linked` lifted inside
-  the transaction (no echo) and foreign keys deferred.
-
-Files move once each:
-- `PUT /api/sync/blobs/{id}`, whose bytes must match the source's hash;
-- `GET` for files added elsewhere.
-
-`sources.uri`, `stored_encoding` and `chunks.chunk_rowid` are device-local
-and never travel. Chunks are logged by `chunk_id` (migration 037).
-
-**The hub** (`editions/web/sync_api.py`, `sync/engine.apply_push`):
-- **Always logs.** The hub logs every synced change from any source (web
-  edits too). The first time logging turns on, existing rows are logged
-  once.
-- **Records the origin.** A push records the sending device and the
-  change's own clock (`stacks.device`, `stacks.clock`, migration 037).
-- **Batches are idempotent** (`sync_batches`).
-- **Rule 14 (ownership).** Before writing anything, the hub checks in the
-  system scope that:
-  - every pushed key that exists belongs to the actor;
-  - every foreign key points at the actor's rows (or earlier in the batch);
-  - every `course_id` is the actor's.
-  One failure rejects the whole batch (403, worded the same whether a row
-  exists elsewhere or not).
-- **Writes** go through in the actor's scope with `owner_id` forced, and
-  only columns from the live schema are written.
-- **Storage caps.** Over a storage cap the hub answers 413. The desktop
-  keeps that course local, records why, and sends the rest.
-
-**Conflicts:**
-- **UUID-keyed rows** merge as a union.
-- **Artifact versions** are immutable. A second device's same-numbered
-  version is renumbered by the hub and sent back to both, so both versions
-  survive.
-- **Everything else** is last-writer-wins per row by the change's clock,
-  ties broken by device id.
-- **A pull never overwrites** a newer local change that hasn't been
-  pushed.
-- **Deletes** travel and cascade.
-
-The account-level assistant threads and core-method observations stay on
-the device in V1.
-
-**"Stacks account" preset** (`configs/models.toml`): Stacks credits through
-`/api/proxy/v1`, keyed by the account's current access token
-(`providers.ACCOUNT` hooks, set by the desktop edition). It resolves only
-while signed in. The proxy's 429 over budget falls back to the local model
-like any rate limit.
-
-### Postgres (the web edition's database, phase 3)
-
-`editions/web/postgres.py` puts Postgres behind the same `Database` port.
-`db.connection()` dispatches on the active edition, so repository code runs
-unchanged on both dialects.
-
-- **Connections behave like Python's `sqlite3`.** Reads run in autocommit,
-  and the first write opens a transaction: psycopg is in autocommit and
-  `PgConnection` issues `BEGIN`. `in_transaction` is true only while a write
-  is pending, so "never hold a write transaction across a model call" means
-  the same on both dialects. An uncommitted transaction is rolled back on
-  close.
-- **Rows come back as on SQLite:** dicts with `UUID`, aware `datetime`,
-  decoded JSON and `bytes`. Booleans are passed as the 0/1 that SQLite
-  stores.
-- **SQL translation** (`translate`):
-  - `:name` and `?` placeholders become psycopg's, with literal `%` escaped,
-    and strings, comments and `::` casts left alone;
-  - an idiom pass rewrites the project's timestamp expression to `now()`,
-    `IS [NOT] x` to `IS [NOT] DISTINCT FROM`, `INSERT OR IGNORE` to
-    `ON CONFLICT DO NOTHING`, and `group_concat` to `string_agg`, and quotes
-    the reserved alias `window`;
-  - a placeholder used as a NULL test or a 0/1 condition gets a type.
-- **Overrides** (`common/queries/postgres/<file>.sql`) replace only the
-  blocks that still differ: full-text search, JSON manipulation, a few
-  fingerprints. `queries.get` resolves them first on Postgres.
-  `tests/test_postgres.py` fails if any query Postgres would run, override
-  or translated shared text, still contains a SQLite-only construct.
-  `backups.sql` is exempt, because it is desktop-only.
-- **Schema.** `common/migrations/postgres/036_baseline.sql` is the SQLite
-  schema at 036, applied by `migrate_postgres`. Every later SQLite migration
-  needs a Postgres twin with the same number (tested). Differences:
-  - `uuid`, `timestamptz`, `jsonb`, `bytea` and `bigint` types;
-  - `owner_id NOT NULL DEFAULT current_owner()`;
-  - `chunks.chunk_id` is the primary key;
-  - `chunks.text_search`, a generated `tsvector` over the text with
-    punctuation turned to spaces (so it tokenizes like FTS5), with a GIN
-    index, replaces FTS5;
-  - GLOB checks become regular expressions;
-  - compatibility functions: `current_owner()`, `now_utc()`, `instr()`, a
-    case-insensitive ICU collation `nocase`, and a `json_each(text|jsonb)`
-    that yields `(key, value uuid)` for id lists;
-  - one generic plpgsql trigger feeds `change_log` and `tombstones`, gated on
-    `sync.linked` as on SQLite.
-- **Row-level security** is enabled and **forced** on every table with an
-  `owner_id`, `change_log` and `tombstones` included, through the policy
-  `owner_id = current_owner()` (both `USING` and `WITH CHECK`).
-  `current_owner()` reads `stacks.owner_id`, which `PgConnection` sets from
-  the bound Actor before each statement. With nothing bound it is empty, so
-  RLS shows nothing and accepts no write: the web edition fails closed.
-  Tests prove the policy holds against raw SQL with no `WHERE` clause, and
-  that the test role isn't a superuser.
-- **Memoization.** The capability-memory memo keys on the database port's
-  `change_token`. Postgres returns `None`, so it recomputes rather than risk
-  stale rows.
-- **Locks.** Nothing takes `FOR UPDATE`. The course write-lock
-  (`UPDATE courses SET name = name`) takes Postgres's weaker `FOR NO KEY
-  UPDATE` row lock, which is the lesson from the hosted deadlock (notes,
-  2026-11-29).
-- **Tests.** A module opts in to both dialects with `pytestmark =
-  pytest.mark.usefixtures("dialect")`. The Postgres half needs
-  `STACKS_TEST_PG_DSN`, from the environment or `.env`, for a non-superuser
-  role that owns its database. A test that exercises SQLite itself carries
-  `@pytest.mark.sqlite_only`. CI's `postgres` job runs `pytest -k postgres`
-  against a Postgres 18 container.
-
-The data directory contains:
-
-- `course_assistant.db`: courses, source metadata, chunks, locators, retrieval
-  traces, settings, chats, artifacts, versions, and usage records.
-- `raw/`: original course files under generated names.
-- model/runtime downloads managed by the runtime subsystem.
-- Office add-in certificate and manifest state after the user connects Office.
-
-Original sources are retained whole. Passage boundaries, search windows, embeddings, and similarity links can be rebuilt. Deleting a course moves
-it to a 30-day trash; a bounded course-memory keepsake survives purge.
-
-Course export creates a `.course` archive containing source files and portable
-history. Imports validate the archive before making it live.
-
-Optional library backups live under `backups/` and are off by default. Settings
-controls automatic backups while Stacks is running, interval, retained count,
-retention tier, and compression strength. Manual backups work while scheduling
-is disabled. Turning scheduling off preserves existing copies; tier changes
-affect future copies only. Purging live data does not erase older backups.
-
-| Tier | Retained academic data | Omitted data |
-| --- | --- | --- |
-| Full | Saved database and referenced source files, including trash | Runtime/model downloads, credentials, certificates, unfinished WebView drafts |
-| Partial | Sources, generated materials/versions, saved work documents, COURSE/CORE memory and supporting learning evidence | Chats/summaries, companion replies, usage/retrieval logs, answer cache, vectors |
-| Heavy | Sources, generated materials/versions, saved work documents, citation passages | Partial omissions plus learning evidence/memory, practice results and teaching preferences |
-
-Fast/balanced/maximum ZIP compression preserves retained content exactly.
-Reduced snapshots are compacted so deleted text does not remain in free database
-pages. No lossy rewriting, image downsampling, or document flattening is applied.
-The online SQLite snapshot and its referenced raw files are hashed and checked;
-missing/changing files fail the backup. Archives publish atomically, and rotation
-only follows a successful new backup. Compression runs off the async event loop.
-
-Recovery validates archive paths, sizes, hashes, supported schema, integrity, and
-foreign keys before publishing a separate new folder. Machine configuration is
-cleared; interrupted ingestion is reset. Reduced restores preserve saved citation
-passages and queue active sources to rebuild omitted search data.
-`scripts/restore_backup.py` provides offline folder recovery.
-
-Desktop activation (`src/backend/activation.py`, B-14) completes recovery: the
-shell stops the backend, runs the one-shot `stacks-backend --activate <id>`, and
-restarts the backend against the activated library. Activation re-verifies the
-archive, migrates the restored schema, and swaps the configured database and
-the configured source-file folder (normally `<data dir>/raw`) while no writer
-is open. A database path outside the data folder is that file, not a second
-`course_assistant.db` inside the data folder. The previous library is moved
-aside first, so a failure during the switch restores it and the app restarts
-against the unchanged library. Downloaded models, the llama.cpp runtime, and
-Office certificate state are machine setup and are left in place. The last
-attempt's outcome is recorded in `.activation/last.json`. Recovering to a folder
-prepares files; activating is the desktop restore. The full installed restart
-journey remains the B-10 native gate.
-
-### The web edition (phase 4)
-
-`editions/web/app.py:create_web_app` serves `/api/auth` (sign-in, no actor
-yet) and `/api` (the shared core routers, behind `csrf_guard` and the
-signed-in actor). Desktop-only routers are never imported. Ingestion and
-maintenance run in a separate worker process (`editions/web/worker.py`).
-
-**Accounts (`accounts.py`, security rule 7).**
-- **Passwords** use scrypt from the standard library, with the parameters in
-  each hash. An unknown email still costs one hash, so timing doesn't reveal
-  which emails exist.
-- **Tokens** are random 256-bit values stored only as SHA-256 hashes:
-  - access tokens last 15 minutes;
-  - refresh tokens last 30 days and rotate within a family, and presenting a
-    used one revokes the whole family;
-  - one-time verification and reset tokens.
-- **Revocation.** Changing or resetting the password deletes every token, on
-  every device.
-- **Throttling.** Failed sign-ins are throttled per normalized email and per
-  client IP (`configs/auth.toml`).
-- **No account probing.** Answers never reveal whether an email has an
-  account.
-- **Mail** goes to a console outbox in V1 (DE-06), never to the logs.
-
-**Identity (`identity.py`).**
-- **Browser:** HttpOnly/Secure/SameSite cookies, plus a readable CSRF cookie
-  that every cookie-authenticated state change must echo in `X-CSRF-Token`.
-- **Desktop:** bearer tokens, which skip CSRF because nothing ambient is
-  sent.
-- **The actor** always comes from a verified token.
-- **Rate limits:** sign-in and the proxy are limited per account and per IP,
-  in process (one dyno in V1).
-
-**Metering (`metering.py`, rule 11, `configs/tiers.toml`).**
-- **Routing.** The edition's `route_model` picks each task's model by the
-  account's tier. If the account saved its own key for that provider, the
-  call uses it, unmetered (`connection = own:<preset>`); otherwise it uses
-  the platform key, metered (`platform:<preset>`). Routed calls never fall
-  back to a local model.
-- **Before a platform call:**
-  - the email must be confirmed;
-  - the tier's weekly token budget (interactive tasks) or ingestion budget
-    (OCR) must have room;
-  - the global breaker must be open (daily and weekly totals across every
-    account, in `platform_spend`).
-- **After every call:** an append-only `cost_ledger` row. Platform calls
-  also add to the breaker's totals.
-- **Refusals** are `PlatformBudgetError`, a `BudgetExceededError`, so the
-  API answers 402 and the proxy 429.
-- **Uploads** must fit the tier's per-course and total cloud storage caps
-  (413 otherwise).
-- **Output caps.** `generation.output_cap` bounds `max_tokens` on every
-  request inside it, and the proxy applies each task's cap.
-
-**The proxy (`proxy.py`).** `POST /api/proxy/v1/chat/completions` takes the
-OpenAI shape a desktop already sends.
-- The task comes from `X-Stacks-Task` or a `task` field and must be a known
-  generation task.
-- The request's `model` is ignored.
-- The server runs the same `provider.generate` path, so routing, caps,
-  metering and the breaker all apply.
-- It answers in OpenAI shape; `stream: true` gets the answer as a single
-  chunk in V1.
-
-**Own keys (`keys.py`, rule 13).** Fernet under `STACKS_KEY_ENCRYPTION_KEY`,
-per account and preset, under row-level security with no system-scope
-exception. They're write-only: the client sees only the last four
-characters.
-
-**Logs (`logs.py`, rule 15).** A log-record factory scrubs every record:
-bearer tokens, `token=`/`password=`/`key=` values, provider keys and
-database URLs with passwords, and it cuts anything over 2000 characters.
-
-**The system scope (`ports/actor.system_scope`).** Background loops that span
-accounts enter it:
-- the worker claims the next queued source;
-- maintenance finds courses due for purge, and the orphan sweep reads every
-  course and source.
-
-The row-level security policies admit `stacks.system` next to
-`current_owner()` (migration `web/001`).
-- **Jobs run as their owner.** Each job then binds its owner: an ingestion
-  run, a purge, a graph refresh. The ingestion heartbeat thread runs in a
-  copy of the job's context.
-- **The sweep guards itself.** It refuses to run on Postgres outside the
-  system scope: without it, row-level security would hide every row, and
-  every stored file would look orphaned.
-
-**Configuration (rule 1).** Secrets come only from the environment:
-- `STACKS_PG_DSN`, `STACKS_KEY_ENCRYPTION_KEY`;
-- `STACKS_PLATFORM_<PRESET>_KEY`;
-- `STACKS_COOKIE_SECURE`, `STACKS_PUBLIC_URL` (the https address email
-  links point to), `STACKS_WEB_DIST` (optional build location).
-
-In production the app and the worker refuse to start without the DSN, a
-valid master key or an https public URL, or with insecure cookies.
+- **No sync.** Migrations 036 and 037 also added a change log, tombstones
+  and per-table triggers for desktop-to-web sync; migration 038 removed them
+  with the web edition.
 
 ## 4. Ingestion
 
@@ -1015,10 +702,9 @@ coverage but awaits native smoke tests. Section 14 defines the live-reader contr
 
 ## 10. Frontend and desktop security
 
-### Shared frontend packages (phase 5a)
+### Shared frontend packages
 
-The desktop app (`apps/desktop`) and the web app (`apps/web`, phase 5b) are
-separate apps over three npm-workspace packages. Each app imports them by
+The desktop app (`apps/desktop`) imports three npm-workspace packages by
 name (`@stacks/ui/Icon.svelte`, `@stacks/content/render`):
 
 - **`@stacks/ui`:** presentational components (Icon, Button, Badge, Card,
@@ -1030,11 +716,10 @@ name (`@stacks/ui/Icon.svelte`, `@stacks/content/render`):
 - **`@stacks/content`:** the one place model output becomes HTML. The
   `sanitize` (DOMPurify) and `render` (markdown, KaTeX, citation links)
   modules, `RichText`, citation chips, and the TipTap `DocEditor` live here.
-  Both apps sanitize identically, and a fix lands in both (security rule 10).
+  Everything the app renders from a model goes through it.
 - **`@stacks/api-client`:** `ApiError` and `createApiClient<Paths>`
-  (openapi-fetch). An app passes its base URL, readiness, credentials
-  (`authorize`: the desktop's app token, the web's CSRF header) and request
-  log.
+  (openapi-fetch). The app passes its base URL, readiness, credentials
+  (`authorize`: the app token) and request log.
 
 Packages never import Tauri, SvelteKit's `$app`, an app's `$lib`, or
 anything under `apps/`. Every `@stacks/...` import must name an export its
@@ -1082,102 +767,6 @@ same text. `/search?q=…` is the full grouped results page. Course-local lists
 also filter in place: chats by title and day group, sources by name/type and
 index status, artifacts by title/kind, and assessments by title and open/done.
 
-### The web app (phase 5b)
-
-`apps/web` is a static SvelteKit SPA. `create_web_app` serves its build at
-`/` (`editions/web/spa.py`, DE-05) after mounting `/api/auth` and `/api`:
-a path naming a file in the build gets that file (hashed bundles cached for
-a year), any other path gets `index.html`, and an unknown `/api/...` path
-stays a JSON 404. Paths can't leave the build directory. `STACKS_WEB_DIST`
-overrides the build location; with no build the API runs alone.
-
-**Browser hardening.**
-- Every response gets `frame-ancestors 'none'`, `nosniff`, `X-Frame-Options:
-  DENY`, `Referrer-Policy: same-origin`, `Cross-Origin-Opener-Policy` and a
-  closed `Permissions-Policy` (`spa.Hardening`).
-- The page's script policy is a CSP `<meta>` that SvelteKit writes with
-  hashes of its own inline scripts (`kit.csp`). There is no inline script of
-  ours (the theme pre-paint is `static/theme.js`). Inline styles stay allowed
-  for KaTeX.
-
-**Client.** The browser never sees the session (HttpOnly cookies). Every
-state change echoes the CSRF cookie. A 401 renews the session once, with
-concurrent failures sharing one renewal, then retries with the rotated CSRF
-token. Refusals become plain limit messages: 402 credits (unverified, used
-up, or breaker), 413 storage, 429 rate, 503 no model. `?next=` after
-sign-in only follows same-site paths. Email-link tokens are dropped from the
-address bar once read.
-
-**Email links** use `STACKS_PUBLIC_URL`. Production refuses to start without
-it, or with a non-https value, because a link built from the request's Host
-header would let anyone mail a reset link to their own site. Development
-falls back to the request's origin.
-
-**Account API for the page:**
-- `GET /api/account/usage`: typed `AccountUsageView`, covering this week's
-  credits, reading-files tokens and cloud storage against the tier;
-- `GET /api/account/keys/providers`: the providers an own key is used for,
-  meaning the ones the tier routes to.
-
-- `POST /api/auth/verification/resend`: a fresh confirmation link for the
-  signed-in, unconfirmed account. The address is always the account's own.
-  Earlier links stop working, and one email goes out per
-  `verification_resend_seconds` (`configs/auth.toml`). Without it, an
-  account whose first link expired could never use credits.
-- `GET /api/courses/{course_id}/archive` (`editions/web/data_api.py`): the
-  course as one `.course` file, the format the desktop imports. The owner
-  check comes first; the file is built in its own temporary folder. A
-  response that is sent or abandoned removes it; one the server never
-  starts sending (or a killed process) leaves it for the next download's
-  sweep of folders over an hour old;
-  downloads are rate limited per account and IP (`export_per_minute`). `.course` import is not mounted on web: an
-  archive is untrusted input and has no plan-aware bound yet.
-
-**The study workspace (2026-12-01).** The web app has the desktop library's
-pages for everything the web API serves: library overview, course workspace
-(streamed chat with source scoping, side panel, sources, assessments,
-artifacts, memory), source viewer, artifact pages, practice, flashcards,
-mind maps, cold probes, progress, the study assistant, search with the
-command palette, and trash.
-- **Copies, same paths.** `apps/web/src/lib/{stores,components,utils}` holds
-  copies of the desktop's files at the same relative paths, with their
-  behavior tests. They differ only where the browser does: exports are
-  downloads, the plan picks the model, plan refusals render as limits, and
-  desktop-only features are absent. Until the copies move into a shared
-  package, a fix lands in both.
-- **Web only:** `/today` (the cross-course study queue and dated work, from
-  `GET /study/queue` and `GET /assessments/upcoming`), a keyboard shortcuts
-  sheet, and pasting a note as a source (a Markdown file made in the
-  browser, uploaded like any other).
-- **A page's place survives links and Back.** A page that keeps its place
-  (course tab and chat, assistant thread, search text) writes it to the
-  address and to `page.state` with `replaceState`, and starts from
-  `placeParam` (`$lib/utils/navigation`): `page.state` first, then the
-  query. SvelteKit's `replaceState` is shallow, so Back navigates to the
-  entry's original URL and restores only `page.state`. The app layout
-  re-creates the page on a link or palette hit to another query of the open
-  path, and on any Back/Forward within it (`reopensPage`). URL-sync effects
-  read the address untracked, so a navigation can't re-run them on the way
-  out. When drafts must save before leaving, Back/Forward is replayed with
-  `history.go` (after SvelteKit's own undo lands), not `goto`. `apps/web/e2e` checks all of this in a browser
-  against a mocked API (CI's `web-app` job). Both apps use the same files.
-- **Browser state belongs to one account.** Recents, panel layouts, the
-  assistant panel's thread and unsaved-edit recovery are wiped on sign-out
-  and when a different account signs in (`src/lib/localState.ts`). Sign-out
-  leaves a "signed out" owner marker, so anything an unloading editor writes
-  after the wipe is wiped at the next sign-in, and ends with a full page
-  load. Storage that throws is treated as empty.
-- **The assistant knows the edition's pages.** `open` (`assistant/tools.py`)
-  sends "settings" to `/account` on web, offers `/today`, and has no course
-  browser there.
-- **Large course downloads stream.** Up to 25 MB stored, the archive is read
-  in the page so a refusal shows as a message; larger courses go to the
-  browser's downloader after a cheap course read renews the session.
-
-**Locally:** `python -m scripts.serve_web` runs the API, the built app and
-the worker on :8001. It keeps data under `runs/web-data`, uses a dev
-encryption key there, and prints email links to the console.
-
 ## 11. Build and release
 
 `scripts/build_desktop.py` is the supported installer path:
@@ -1192,9 +781,8 @@ encryption key there, and prints email links to the console.
 and lockfile, Rust package and Cargo.lock. `tests/test_version.py` verifies the
 manifests agree and the changelog has the version.
 
-CI on every push and pull request runs the shared core and the web edition's
-checks on Linux x64: Python tests, Ruff, mypy, Postgres, the web app. A
-version tag runs the full gate (adding the desktop's API types, Svelte
+CI on every push and pull request runs the backend checks on Linux x64:
+Python tests, Ruff, mypy, the secret scan and encoder parity. A version tag runs the full gate (adding the desktop's API types, Svelte
 diagnostics, Office.js checks, frontend build and Rust clippy) on Windows x64,
 Apple Silicon macOS and Linux x64, then builds each system's installers into
 one draft release with signed update files and `latest.json`. Installed copies

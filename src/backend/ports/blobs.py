@@ -3,9 +3,8 @@
 A stored file is addressed by (course_id, source_id). The bytes may be
 stored compressed (`stored_encoding`), and every read is bounded by
 `max_decompressed_bytes` so a crafted upload can't expand without limit.
-Desktop writes under the data folder (`common/storage.py`); the web edition
-writes to object storage (a filesystem stand-in in V1, DE-06). Neither
-lets a caller choose a path: names are server-generated.
+Desktop writes under the data folder (`common/storage.py`). A caller never
+chooses a path: names are server-generated.
 """
 
 from __future__ import annotations

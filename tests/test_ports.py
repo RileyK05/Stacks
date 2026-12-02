@@ -45,7 +45,6 @@ def test_the_default_edition_is_desktop() -> None:
     assert isinstance(edition.blobs, LocalBlobStore)
     assert isinstance(edition.jobs, InProcessJobs)
     assert isinstance(edition.costs, LocalCostMeter)
-    assert ports.database().dialect == "sqlite"
 
 
 def test_the_api_mounts_exactly_the_editions_routers() -> None:

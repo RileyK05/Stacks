@@ -151,11 +151,6 @@ class UsageView(BaseModel):
 
 
 def _has_key(connection: Connection, wants_key: bool) -> bool:
-    if connection.preset == providers.STACKS_ACCOUNT:
-        # Signed in is enough: asking for a token here could mean a network
-        # round trip on every settings load.
-        hook = providers.ACCOUNT.base_url
-        return bool(hook and hook())
     return providers.has_key(connection) if wants_key else False
 
 

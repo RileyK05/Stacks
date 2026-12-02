@@ -2,11 +2,7 @@
 
 from __future__ import annotations
 
-import pytest
 from tests.factories import make_course
-
-# Runs on both dialects: SQLite and the web edition's Postgres (phase 3).
-pytestmark = pytest.mark.usefixtures("dialect")
 
 
 def test_calendar_export_lists_open_dated_assessments(client):

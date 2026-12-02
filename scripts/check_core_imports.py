@@ -2,9 +2,9 @@
 
     .venv/Scripts/python -m scripts.check_core_imports
 
-The core subsystems run unchanged in the desktop and web editions, so they
-reach the keychain, the database engine and stored files only through
-`src.backend.ports` (docs/plan-dual-edition.md, "Core and ports"). This
+The core subsystems reach the keychain, the database engine and stored
+files only through `src.backend.ports` (docs/system.md, "Editions and
+ports"), so they stay testable and free of the desktop's specifics. This
 check fails when a core module imports `keyring` or `sqlite3`, imports an
 edition or the keychain module, calls one of storage's file functions, or
 reads a data-folder setting. tests/test_core_imports.py runs it.
@@ -30,7 +30,6 @@ CORE_PACKAGES = (
     "tutor",
     "assistant",
     "evals",
-    "sync",
 )
 
 FORBIDDEN_MODULES = {

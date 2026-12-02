@@ -4,12 +4,8 @@ from __future__ import annotations
 
 from datetime import date, timedelta
 
-import pytest
 from tests.factories import add_chunk, make_course
 from tests.test_learning import _submit, _suite
-
-# Runs on both dialects: SQLite and the web edition's Postgres (phase 3).
-pytestmark = pytest.mark.usefixtures("dialect")
 
 
 def test_queue_ranks_an_imminent_assessment_and_explains_weak_targets(client):

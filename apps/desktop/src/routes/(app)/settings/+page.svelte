@@ -14,7 +14,6 @@
   import DefaultModelsCard from '$lib/components/settings/DefaultModelsCard.svelte';
   import OfficeCard from '$lib/components/settings/OfficeCard.svelte';
   import BackupsCard from '$lib/components/settings/BackupsCard.svelte';
-  import AccountCard from '$lib/components/settings/AccountCard.svelte';
   import CanvasCard from '$lib/components/settings/CanvasCard.svelte';
   import EncodersCard from '$lib/components/settings/EncodersCard.svelte';
   import UpdatesCard from '$lib/components/settings/UpdatesCard.svelte';
@@ -220,7 +219,6 @@
       </Card>
     {/if}
 
-    <AccountCard />
     <CanvasCard />
     <OfficeCard />
     <BackupsCard />

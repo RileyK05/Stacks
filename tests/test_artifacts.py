@@ -17,9 +17,6 @@ from src.backend.artifacts.content import UnknownCitationError
 from tests.conftest import configure_test_provider
 from tests.factories import add_chunk, chunk_source_locator
 
-# Runs on both dialects: SQLite and the web edition's Postgres (phase 3).
-pytestmark = pytest.mark.usefixtures("dialect")
-
 LINEARITY = "linearity means preserving addition and scaling."
 BASIS = "a basis is a linearly independent spanning set."
 
@@ -802,8 +799,7 @@ def test_concurrent_generated_item_saves_create_one_artifact(
         )
 
     # Each worker runs in a copy of this test's context, so it acts for the
-    # same owner (a bare thread starts with no bound actor; on Postgres that
-    # sees nothing, by design).
+    # same owner (a bare thread starts with no bound actor).
     import contextvars
 
     contexts = [contextvars.copy_context() for _ in range(2)]
@@ -985,7 +981,6 @@ def test_empty_docs_and_decks_are_always_drafted_as_additions() -> None:
     )
 
 
-@pytest.mark.sqlite_only  # plants rows with SQLite's PRAGMA ignore_check_constraints
 def test_listing_skips_kinds_from_the_retired_office_editors(
     client: TestClient,
 ) -> None:

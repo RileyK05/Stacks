@@ -218,6 +218,6 @@ decision files were removed and remain available through git history.
 
 Presentational components, the design tokens, safe rendering of model output,
 the document editor and the API client factory live in `packages/` (`@stacks/ui`,
-`@stacks/content`, `@stacks/api-client`), shared with the web app. Import them by
+`@stacks/content`, `@stacks/api-client`). Import them by
 name; they never import this app. `npm test` in the repo root runs every
 workspace's tests.

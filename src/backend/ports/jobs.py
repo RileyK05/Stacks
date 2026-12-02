@@ -1,8 +1,6 @@
 """Background work: ingestion and the services that run beside the API.
 
-Desktop runs every service in-process, started by the app's lifespan. The
-web edition runs ingestion in a separate worker process fed by a
-Postgres-backed queue, so a slow parse never blocks a web request.
+Desktop runs every service in-process, started by the app's lifespan.
 """
 
 from __future__ import annotations

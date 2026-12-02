@@ -291,27 +291,6 @@ def output_allowance() -> int | None:
     return active.limits.output_tokens if active is not None else None
 
 
-_OUTPUT_CAP: ContextVar[int | None] = ContextVar("generation_output_cap", default=None)
-
-
-@contextmanager
-def output_cap(tokens: int) -> Iterator[None]:
-    """Bound every request in this block to `tokens` of output, whatever the
-    model's profile allows: the web edition's per-task caps on platform
-    calls (security rule 11). The desktop never sets one."""
-    token = _OUTPUT_CAP.set(tokens)
-    try:
-        yield
-    finally:
-        _OUTPUT_CAP.reset(token)
-
-
-def max_output_tokens(planned: int) -> int:
-    """`planned`, lowered to the active output cap if one is set."""
-    cap = _OUTPUT_CAP.get()
-    return planned if cap is None else min(planned, cap)
-
-
 def before_http(body: dict[str, Any]) -> float | None:
     active = _CALL.get()
     return active.before_http(body) if active is not None else None

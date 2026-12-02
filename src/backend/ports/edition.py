@@ -3,8 +3,7 @@
 An `Edition` is chosen once per process. The desktop edition is the default,
 so code and tests that never call `use_edition` get exactly today's
 behavior. Which routers exist is decided here, by construction: a router
-an edition doesn't list is never mounted, so no flag can switch a
-desktop-only feature on in the web app (security rule 8).
+the edition doesn't list is never mounted.
 """
 
 from __future__ import annotations
@@ -42,10 +41,6 @@ class Edition:
     """Blocking steps run in order before the services start (migrations)."""
     shutdown: list[Callable[[], None]] = field(default_factory=list)
     """Blocking steps run after the services stop."""
-    route_model: Callable[[str, Any, Any, bool], Any] | None = None
-    """(task, task class, chat model choice, bigger) -> the endpoint to call,
-    or None. Unset on desktop, where the user's Settings decide; the web
-    edition routes by the account's tier (security rule 11)."""
 
 
 _active: Edition | None = None

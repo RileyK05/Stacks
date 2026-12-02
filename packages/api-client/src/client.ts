@@ -1,11 +1,9 @@
 import createClient, { type Middleware } from 'openapi-fetch';
 import { ApiError } from './errors';
 
-// One API client, two ways to authenticate. The desktop app echoes its
-// per-launch app token; the web app relies on its session cookie and echoes
-// the CSRF cookie on every state-changing request. Everything else (the
-// request log, turning every failure into an ApiError, rebuilding the
-// client when the backend moves) is the same, so it lives here once.
+// The API client: the app adds its per-launch app token (`authorize`), and
+// this handles the rest once: the request log, turning every failure into an
+// ApiError, and rebuilding the client when the backend moves.
 
 export interface RequestLog {
   method: string;
@@ -23,13 +21,13 @@ export interface ApiClientOptions {
   generation?: () => number;
   /** False while the backend is unreachable: requests fail fast. */
   ready?: () => boolean;
-  /** Adds the edition's credentials to a request. */
+  /** Adds the app's credentials to a request. */
   authorize?: (request: Request) => void;
   /** Sees every request's outcome (the desktop's debug panel). */
   log?: (entry: RequestLog) => void;
-  /** fetch's credentials mode; the web app uses its same-origin cookies. */
+  /** fetch's credentials mode. */
   credentials?: RequestCredentials;
-  /** Replaces fetch: the web app's renews an expired session and retries. */
+  /** Replaces fetch (tests). */
   fetch?: (request: Request) => Promise<Response>;
 }
 

@@ -1,9 +1,0 @@
-[Unit]
-Description=Check for a new Stacks main every two minutes
-
-[Timer]
-OnBootSec=2min
-OnUnitActiveSec=2min
-
-[Install]
-WantedBy=timers.target

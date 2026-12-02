@@ -22,9 +22,6 @@ from src.backend.common.schemas.assessments import AssessmentUpdate
 from src.backend.common.syllabus_assessments import Passage, Term, derive, key_of
 from tests.factories import insert_chunk, insert_source, make_course
 
-# Runs on both dialects: SQLite and the web edition's Postgres (phase 3).
-pytestmark = pytest.mark.usefixtures("dialect")
-
 GRADING = """\
 Course Policies - Fall 2026
 Participation counts for 15% of your final grade, so come to class.

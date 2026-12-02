@@ -35,9 +35,6 @@ from src.backend import ports
 from src.backend.common.db import connection
 from src.backend.ports.actor import Actor, bind
 
-# Runs on both dialects; on Postgres row-level security is the second layer.
-pytestmark = pytest.mark.usefixtures("dialect")
-
 SKIPPED_PREFIXES = (
     "/runtime",
     "/office",
@@ -71,7 +68,7 @@ def _actor(owner: UUID) -> Actor:
 def two_owners() -> Iterator[dict[str, Any]]:
     owners = {"A": uuid4(), "B": uuid4()}
     acting = {"as": owners["A"]}
-    # Keep the dialect's database (SQLite or Postgres); swap only who acts.
+    # Keep the database; swap only who acts.
     ports.use_edition(
         replace(ports.active(), current_actor=lambda request: _actor(acting["as"]))
     )
@@ -125,23 +122,16 @@ def _seed_owner_a(client: TestClient, owners: dict[str, UUID]) -> dict[str, UUID
 
 def _owned_tables() -> list[str]:
     with connection() as conn:
-        if ports.database().dialect == "postgres":
-            rows = conn.execute(
-                "SELECT table_name AS name FROM information_schema.columns"
-                " WHERE table_schema = 'public' AND column_name = 'owner_id'"
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                "SELECT m.name FROM sqlite_master AS m WHERE m.type = 'table'"
-                " AND EXISTS (SELECT 1 FROM pragma_table_info(m.name) AS c"
-                "             WHERE c.name = 'owner_id')"
-            ).fetchall()
+        rows = conn.execute(
+            "SELECT m.name FROM sqlite_master AS m WHERE m.type = 'table'"
+            " AND EXISTS (SELECT 1 FROM pragma_table_info(m.name) AS c"
+            "             WHERE c.name = 'owner_id')"
+        ).fetchall()
     return sorted(row["name"] for row in rows)
 
 
 def _owned_snapshot(owner: UUID) -> dict[str, str]:
-    """Every row `owner` has, table by table, read as that owner (on
-    Postgres, row-level security shows nothing else)."""
+    """Every row `owner` has, table by table, read as that owner."""
     snapshot = {}
     with bind(_actor(owner)), connection() as conn:
         for table in _owned_tables():

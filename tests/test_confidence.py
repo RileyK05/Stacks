@@ -5,14 +5,10 @@ from __future__ import annotations
 
 from uuid import uuid4
 
-import pytest
 from src.backend.common.db import connection
 from src.backend.student_model import inspection
 from tests.factories import add_chunk, make_course
 from tests.test_learning import _submit, _suite, _target
-
-# Runs on both dialects: SQLite and the web edition's Postgres (phase 3).
-pytestmark = pytest.mark.usefixtures("dialect")
 
 
 def _calibration(client, course_id) -> dict[tuple[str, str], dict]:

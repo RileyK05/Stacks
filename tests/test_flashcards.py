@@ -3,12 +3,8 @@ quiz-to-cards, and the rule that review never moves capability scores."""
 
 from __future__ import annotations
 
-import pytest
 from tests.factories import add_chunk, make_course
 from tests.test_learning import _submit, _suite, _target
-
-# Runs on both dialects: SQLite and the web edition's Postgres (phase 3).
-pytestmark = pytest.mark.usefixtures("dialect")
 
 
 def _deck(client, course_id, cards=None):

@@ -20,9 +20,6 @@ from tests.factories import (
     insert_source,
 )
 
-# Runs on both dialects: SQLite and the web edition's Postgres (phase 3).
-pytestmark = pytest.mark.usefixtures("dialect")
-
 ANSWER = "Linearity preserves addition and scaling [1]."
 
 

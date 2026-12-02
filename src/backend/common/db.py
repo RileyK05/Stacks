@@ -33,10 +33,8 @@ from src.backend.common.config import get_settings
 from src.backend.ports.actor import bound as bound_actor
 
 LOCAL_OWNER_KEY = "identity.local_owner_id"
-DEVICE_ID_KEY = "identity.device_id"
 
-# The local owner never changes for a database file (linking a web account
-# in phase 7 re-owns rows and clears this cache), so it is read once per
+# The local owner never changes for a database file, so it is read once per
 # file rather than on every connection.
 _LOCAL_OWNERS: dict[str, str] = {}
 
@@ -183,23 +181,16 @@ def forget_local_owner(path: Path | None = None) -> None:
 @contextmanager
 def connection() -> Iterator[Connection]:
     """Yield a connection to the active edition's database and close it on
-    exit. An uncommitted transaction is rolled back on close. On SQLite (the
-    desktop) it is this module's own configured connection; on Postgres it
-    is the web edition's `PgConnection`, which offers the same surface."""
+    exit. An uncommitted transaction is rolled back on close."""
     from src.backend import ports
 
-    database = ports.database()
-    if database.dialect != "sqlite":
-        with database.connection() as conn:
-            yield conn
-        return
-    with sqlite_connection() as conn:
+    with ports.database().connection() as conn:
         yield conn
 
 
 @contextmanager
 def sqlite_connection() -> Iterator[Connection]:
-    """The desktop's SQLite connection (what `connection()` yields there)."""
+    """The desktop's SQLite connection (what `connection()` yields)."""
     conn = connect()
     try:
         yield conn
@@ -209,5 +200,5 @@ def sqlite_connection() -> Iterator[Connection]:
 
 def json_ids(ids: Any) -> str:
     """Encode a collection of ids for `IN (SELECT value FROM json_each(:ids))`
-    — SQLite's stand-in for Postgres `= ANY(:ids)`."""
+    (a list parameter SQLite can bind)."""
     return json.dumps([str(item) for item in ids])

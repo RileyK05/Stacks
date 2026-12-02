@@ -94,13 +94,6 @@ DELETE FROM app_settings
 WHERE key NOT IN (:learning_preference, :backup_preferences,
                   'identity.local_owner_id', 'identity.device_id');
 
--- name: clear_sync_log
--- change_log and tombstones are this device's unsent sync state, not user
--- data: a backup copy or a restore never carries them (a reduced tier's own
--- deletions would otherwise record the excluded rows' ids).
-DELETE FROM change_log;
-DELETE FROM tombstones;
-
 -- name: restore_indexed_sources
 SELECT source.source_id, source.course_id
 FROM sources AS source

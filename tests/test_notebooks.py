@@ -5,14 +5,10 @@ from __future__ import annotations
 import json
 from uuid import uuid4
 
-import pytest
 from src.backend.common import storage
 from src.backend.common.schemas.base import SourceType
 from src.backend.ingest.extract import extract
 from src.backend.ingest.source_kind import infer_source_type
-
-# Runs on both dialects: SQLite and the web edition's Postgres (phase 3).
-pytestmark = pytest.mark.usefixtures("dialect")
 
 
 def test_notebook_cells_become_addressable_passages() -> None:

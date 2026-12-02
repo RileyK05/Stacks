@@ -11,23 +11,6 @@ All notable changes to Stacks. Versions follow [semantic versioning](https://sem
   Updates are signed and checked before installing; automatic checks (on by
   default) can be turned off. Copies of 0.3.1 and earlier need this version
   installed by hand once.
-- A web edition over the same core (in development): accounts with email
-  confirmation and password reset, plan-based Stacks credits with weekly
-  budgets and a global circuit breaker, own provider keys, cloud storage
-  caps, and a browser app (`apps/web`) served by the web API.
-- The web app now has the desktop's study workspace: the library overview,
-  course chats with streaming, source scoping and the side panel, sources,
-  assessments, artifacts with versions and downloads, quizzes, flashcards,
-  mind maps, cold probes, progress, memory, the study assistant, search with
-  the Ctrl K palette, and the trash.
-- New on the web: a **Today** page (what to study next and what is due,
-  across courses), pasting a note as a source, a keyboard shortcuts sheet
-  (**?**), downloading a course as a `.course` file, and sending the
-  confirmation email again.
-- Optional Stacks account on the desktop (Settings → Stacks account): sign in
-  through the browser, choose courses to sync with the web app and other
-  computers (all off by default), and use your plan's credits through the
-  "Stacks account" model preset. Without an account nothing changes.
 - A library overview (`GET /overview`), cross-course search (`GET /search`),
   a `/search` results page, and a Ctrl K command palette. Search covers course
   names, source filenames and types, exact passages inside indexed files, chat
@@ -46,9 +29,9 @@ All notable changes to Stacks. Versions follow [semantic versioning](https://sem
   created only after the user presses **Open companion**.
 - The companion is a normal native window with platform title-bar movement,
   resizing, minimizing, and maximizing instead of a fixed Windows edge dock.
-- Backend, frontend, and Tauri CI gates now run on Windows x64, Apple Silicon
-  macOS, and Linux x64. Release jobs assert their native architecture before
-  packaging.
+- CI runs the backend checks on Linux for every push; the full gate on
+  Windows x64, Apple Silicon macOS and Linux x64 runs when a version is
+  released, then one workflow builds every installer into one draft release.
 - OCR now separates page transcripts with a unique `<<<STACKS_PAGE>>>` marker
   instead of a Markdown rule. A `---` line inside a transcribed page could not
   be told apart from the separator, so the batch was re-read one page at a

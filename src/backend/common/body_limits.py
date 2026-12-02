@@ -17,9 +17,6 @@ _LIMIT_EXCEEDED = "stacks.body_limit_exceeded"
 
 def request_limit(scope: Scope) -> int:
     headers = Headers(scope=scope)
-    if "/sync/blobs/" in scope.get("path", ""):
-        # A synced source file: the same bound as uploading it directly.
-        return load_lifecycle_policy().max_raw_upload_bytes
     if "multipart/form-data" not in headers.get("content-type", "").lower():
         return 64 * 1024 * 1024
     path = scope.get("path", "")

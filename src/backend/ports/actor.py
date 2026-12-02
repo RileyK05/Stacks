@@ -1,10 +1,9 @@
 """Who a request or job acts for.
 
 Every owner-scoped read and write is filtered by `Actor.owner_id`
-(security rule 5). On desktop there is one owner per database: the local
-owner, created once and kept in `app_settings`. On web it is the signed-in
-account. The actor always comes from the server side (the app token, a
-session, a verified bearer token), never from a value the client sends.
+(security rule 5). There is one owner per database: the local owner,
+created once and kept in `app_settings`. The actor always comes from the
+server side (the app token), never from a value the client sends.
 
 The actor is *bound* for the duration of a request or job (`bind`), and
 every database connection exposes the bound owner to SQL as
@@ -22,8 +21,8 @@ from dataclasses import dataclass
 from typing import Literal
 from uuid import UUID
 
-EditionName = Literal["desktop", "web"]
-AuthMethod = Literal["app_token", "session", "bearer", "system"]
+EditionName = Literal["desktop"]
+AuthMethod = Literal["app_token", "system"]
 
 
 @dataclass(frozen=True)
@@ -66,12 +65,10 @@ def in_system_scope() -> bool:
 
 @contextmanager
 def system_scope() -> Iterator[None]:
-    """Work that spans every owner on purpose: the web worker claiming the
-    next queued source, maintenance finding courses due for purge. On
-    Postgres it sets `stacks.system`, which the row-level security policies
-    admit next to `current_owner()`; on the desktop (one owner) it changes
-    nothing. Requests never enter it: only background loops call this,
-    and they bind the job's owner (`bind`) before doing the job itself."""
+    """Work that spans every owner on purpose: maintenance finding courses
+    due for purge, the orphan sweep. Requests never enter it: only
+    background loops call this, and they bind the job's owner (`bind`)
+    before doing the job itself."""
     token = _SYSTEM.set(True)
     try:
         yield

@@ -3,7 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "description": "The API client factory and errors, with pluggable auth (desktop app token or web cookie + CSRF).",
+  "description": "The API client factory and errors.",
   "svelte": "./src",
   "exports": {
     "./errors": "./src/errors.ts",

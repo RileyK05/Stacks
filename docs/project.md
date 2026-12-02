@@ -9,17 +9,11 @@ an optional companion can be opened beside the student's current work. It runs o
 the student's own laptop, with a small open model by default and any cloud
 model the student chooses.
 
-Stacks is becoming **two editions over one core** (decided 2026-11-29; plan
-in `docs/plan-dual-edition.md`, V1 tasks in `docs/plan-v1-goal.md`):
-- the **desktop app** above, local-first and unchanged in what it
-  promises;
-- a **hosted web app** that the project runs, paying for model calls with
-  platform credits.
-
-Both are one account: a desktop install can sign in and sync the courses
-its user chooses. Tiers meter only what costs the project money (cloud
-storage, platform model calls, server-side ingestion). Local storage,
-local models and the user's own keys are never counted.
+A hosted web edition over the same core (accounts, platform credits,
+sync) was built on 2026-11-29 and dropped on 2026-12-01: it depended on
+student credits to be free, and a free hosted tier can't pay for itself.
+Stacks is the desktop app; the web edition survives at the
+`archive/web-edition` tag.
 
 This is **not** just "chat with PDFs." The useful output is an inspectable, evolving model of:
 
@@ -239,14 +233,12 @@ The MVP is useful if, for one real course:
   choice is a pencil mark: each search window stores its embedding and model
   identity. Switching models requires re-ingestion and replaces those vectors;
   vectors from different model spaces are not mixed during retrieval.
-- **Frontend:** npm workspaces. The desktop app lives in `apps/desktop/`; the
-  web app (`apps/web/`) and the packages both share (`packages/*`) arrive
-  with the dual-edition plan. Each talks to the backend only via its API.
-- **Editions:** the core subsystems don't depend on which edition runs
-  them. Identity, secrets, database, file storage, jobs and cost metering
-  are ports, with desktop adapters (keychain, SQLite, data folder) and web
-  adapters (accounts, Postgres, object storage, metering)
-  (`docs/plan-dual-edition.md`).
+- **Frontend:** npm workspaces. The desktop app lives in `apps/desktop/`,
+  over shared packages (`packages/*`). It talks to the backend only via its
+  API.
+- **Ports:** the core subsystems reach identity, secrets, the database, file
+  storage, jobs and cost metering only through ports, with the desktop's
+  adapters (keychain, SQLite, data folder) behind them.
 - **Config:** tunables versioned in `configs/` (`ingestion.toml`,
   `retrieval.toml`, `passages.toml`, `embeddings.toml`, `models.toml`, `runtime.toml`,
   `prompts.toml`, `tutor.toml`, `lifecycle.toml`). `.env` holds only

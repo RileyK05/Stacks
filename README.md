@@ -114,27 +114,12 @@ npm run check
 npm test
 ```
 
-GitHub Actions runs the shared-core and web checks on Linux for every push and
-pull request. The desktop checks on Windows, macOS and Linux run when a version
+GitHub Actions runs the backend checks on Linux for every push and pull
+request. The desktop checks on Windows, macOS and Linux run when a version
 is released: `scripts.set_version`, a matching `vX.Y.Z` tag, and the Release
 workflow, which builds every system's installers into one draft release for
 review. Installed copies update themselves from published releases; see
 [docs/desktop-updates.md](docs/desktop-updates.md).
-
-### The web edition and accounts (in development)
-
-Stacks also runs as a hosted web app over the same core, with optional
-accounts that a desktop can sign in to and sync chosen courses with. Locally
-(needs PostgreSQL and `STACKS_PG_DSN` in `.env`):
-
-```powershell
-npm run build --workspace stacks-web
-.venv/Scripts/python -m scripts.serve_web
-```
-
-Then open http://127.0.0.1:8001. See [apps/web/README.md](apps/web/README.md)
-and `docs/system.md` ("The web edition", "Sync and desktop sign-in"). The
-desktop app works exactly as before without an account.
 
 ## Documentation
 
@@ -145,8 +130,6 @@ desktop app works exactly as before without an account.
 - [docs/notes.md](docs/notes.md): append-only implementation history
 - [docs/AGENTS.md](docs/AGENTS.md): contributor contract
 - [apps/desktop/README.md](apps/desktop/README.md): frontend and Tauri shell
-- [apps/web/README.md](apps/web/README.md): the hosted web app
-- [docs/deploy-vps.md](docs/deploy-vps.md): how webstacks.app runs (one Ubuntu server, deploys itself from `main`)
 - [docs/desktop-updates.md](docs/desktop-updates.md): releasing a desktop version, and how installed copies update themselves
 
 ## License

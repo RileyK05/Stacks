@@ -35,7 +35,6 @@ from uuid import UUID
 
 from fastapi import BackgroundTasks
 from pydantic import ValidationError
-from src.backend import ports
 from src.backend.artifacts.content import KINDS as MATERIAL_KINDS
 from src.backend.assistant import repo
 from src.backend.assistant.handles import Handles, Passage
@@ -783,30 +782,16 @@ _APP_PAGES: dict[str, tuple[str, str]] = {
     "settings": ("/settings", "Settings"),
     "trash": ("/trash", "Trash"),
 }
-# The web app has no course browser and no Settings page: what a student
-# means by "settings" there (their plan, keys and password) is Account.
-_WEB_ONLY_PAGES: dict[str, tuple[str, str]] = {
-    "settings": ("/account", "your Account"),
-    "account": ("/account", "your Account"),
-    "today": ("/today", "Today"),
-}
-_DESKTOP_ONLY_VIEWS = frozenset({"browser"})
-
-
-def _on_web() -> bool:
-    return ports.active().name == "web"
 
 
 def app_pages() -> dict[str, tuple[str, str]]:
-    """The app-level pages `open` reaches in this edition."""
-    return {**_APP_PAGES, **_WEB_ONLY_PAGES} if _on_web() else _APP_PAGES
+    """The app-level pages `open` reaches."""
+    return _APP_PAGES
 
 
 def course_views() -> dict[str, tuple[str, str]]:
-    """A course page's parts that exist in this edition."""
-    if not _on_web():
-        return _COURSE_VIEWS
-    return {k: v for k, v in _COURSE_VIEWS.items() if k not in _DESKTOP_ONLY_VIEWS}
+    """A course page's parts `open` reaches."""
+    return _COURSE_VIEWS
 
 
 # The names the catalog teaches; the dictionaries also take synonyms.

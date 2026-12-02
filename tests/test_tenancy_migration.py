@@ -1,9 +1,9 @@
-"""Migration 036: tenancy and sync metadata (docs/plan-dual-edition.md).
+"""Migration 036: owners on every row (and 038, which removed sync).
 
 Existing data survives the upgrade untouched and owned by the local owner;
-new rows take the bound owner; the change log and tombstones record only
-while the device is linked for sync; immutable passage containers stay
-immutable apart from the one-time owner stamp.
+new rows take the bound owner; immutable passage containers stay immutable
+apart from the one-time owner stamp. 036/037 also added a change log,
+tombstones and sync triggers; 038 removes them with the web edition.
 """
 
 from __future__ import annotations
@@ -15,9 +15,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from src.backend.common import migrate as migrations
-from src.backend.common import settings_repo
 from src.backend.common.db import connect, connection
-from src.backend.ports.actor import Actor, bind
 
 
 def _upgrade_to(path: Path, last: int, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -145,7 +143,7 @@ def test_upgrade_keeps_every_row_and_gives_it_the_local_owner(
     finally:
         conn.close()
 
-    assert migrations.migrate(path) == ["036", "037"]
+    assert migrations.migrate(path) == ["036", "037", "038"]
 
     conn = connect(path)
     try:
@@ -163,8 +161,11 @@ def test_upgrade_keeps_every_row_and_gives_it_the_local_owner(
                 for row in conn.execute(f"SELECT owner_id FROM {table}")
             }
             assert owners <= {owner}, table
-        assert conn.execute("SELECT COUNT(*) AS n FROM change_log").fetchone()["n"] == 0
-        assert conn.execute("SELECT COUNT(*) AS n FROM tombstones").fetchone()["n"] == 0
+        sync_objects = conn.execute(
+            "SELECT name FROM sqlite_master WHERE name IN ('change_log', 'tombstones')"
+            " OR sql LIKE '%change_log%' OR sql LIKE '%tombstones%'"
+        ).fetchall()
+        assert sync_objects == []
     finally:
         conn.close()
 
@@ -231,90 +232,3 @@ def test_passage_containers_stay_immutable_apart_from_the_owner_stamp() -> None:
             ):
                 conn.execute(statement, (container,))
             conn.rollback()
-
-
-def _log(conn: sqlite3.Connection) -> list[tuple[str, str, str]]:
-    return [
-        (row["table_name"], row["op"], str(row["owner_id"]))
-        for row in conn.execute(
-            "SELECT table_name, op, owner_id FROM change_log ORDER BY seq"
-        )
-    ]
-
-
-def test_the_change_log_records_only_while_linked() -> None:
-    from src.backend.common import courses_repo
-
-    courses_repo.create_course("Before linking")
-    with connection() as conn:
-        assert _log(conn) == []
-
-    settings_repo.put_setting("sync.linked", True)
-    owner = uuid4()
-    actor = Actor(owner_id=owner, edition="desktop", authenticated_by="app_token")
-    with bind(actor):
-        course = courses_repo.create_course("Linked")
-        with connection() as conn:
-            conn.execute(
-                "UPDATE courses SET name = 'Renamed' WHERE course_id = ?",
-                (course.course_id,),
-            )
-            conn.execute("DELETE FROM courses WHERE course_id = ?", (course.course_id,))
-            conn.commit()
-            course_rows = [entry for entry in _log(conn) if entry[0] == "courses"]
-            assert course_rows == [
-                ("courses", "insert", str(owner)),
-                ("courses", "update", str(owner)),
-                ("courses", "delete", str(owner)),
-            ]
-            devices = {
-                row["device_id"]
-                for row in conn.execute("SELECT device_id FROM change_log")
-            }
-            assert len(devices) == 1 and None not in devices
-            key = json.dumps([str(course.course_id)], separators=(",", ":"))
-            tombstone = conn.execute(
-                "SELECT owner_id FROM tombstones WHERE table_name = 'courses'"
-                " AND row_key = json(?)",
-                (key,),
-            ).fetchone()
-            assert tombstone is not None and str(tombstone["owner_id"]) == str(owner)
-
-            conn.execute(
-                "INSERT INTO courses (course_id, name) VALUES (?, 'Back')",
-                (course.course_id,),
-            )
-            conn.commit()
-            assert (
-                conn.execute(
-                    "SELECT COUNT(*) AS n FROM tombstones WHERE table_name = 'courses'"
-                    " AND row_key = json(?)",
-                    (key,),
-                ).fetchone()["n"]
-                == 0
-            )
-
-
-def test_rebuilt_and_device_local_tables_never_enter_the_log() -> None:
-    from src.backend.common import usage_repo
-    from tests.factories import make_course
-
-    settings_repo.put_setting("sync.linked", True)
-    course = make_course("Logged")
-    usage_repo.record(
-        task="tutor_answer",
-        provider="local",
-        model="m",
-        input_tokens=1,
-        output_tokens=1,
-        course_id=course.course_id,
-    )
-    with connection() as conn:
-        logged = {
-            row["table_name"]
-            for row in conn.execute("SELECT table_name FROM change_log")
-        }
-    assert "courses" in logged
-    assert logged.isdisjoint(
-        {"usage_ledger", "answer_cache", "graph_edges", "app_settings"}
-    )

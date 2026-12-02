@@ -1,10 +1,9 @@
 # The gate: every push and pull request must pass these before it counts.
 #
-# A push or pull request runs the checks the shared core and the web edition
-# need, on Linux only: the web edition ships from main (the server deploys
-# itself, docs/deploy-vps.md). The desktop app ships only when a version is
-# released, so its shell checks and the Windows and macOS runs happen then:
-# release.yml calls this with all_platforms, or tick it on a manual run.
+# A push or pull request runs the backend checks on Linux only. The desktop
+# app ships only when a version is released, so its shell checks and the
+# Windows and macOS runs happen then: release.yml calls this with
+# all_platforms, or tick it on a manual run.
 name: CI
 
 on:
@@ -92,88 +91,6 @@ jobs:
       # the dedicated `parity` job below, not here.
       - name: Pytest
         run: python -m pytest -q
-
-  # The web edition's database: the dual-dialect modules run their Postgres
-  # half against a throwaway Postgres 18 container, as a non-superuser that
-  # owns its database (a superuser would bypass row-level security and the
-  # isolation tests would prove nothing). The SQLite half runs above.
-  postgres:
-    name: Backend / Postgres (web edition)
-    runs-on: ubuntu-22.04
-    services:
-      postgres:
-        image: postgres:18
-        env:
-          POSTGRES_PASSWORD: ci-only
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres"
-          --health-interval 5s --health-timeout 5s --health-retries 12
-    env:
-      PGHOST: localhost
-      PGUSER: postgres
-      PGPASSWORD: ci-only
-      STACKS_TEST_PG_DSN: postgresql://stacks_test:ci-only@localhost:5432/stacks_test # scan-secrets: allow
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-          cache: pip
-          cache-dependency-path: |
-            pyproject.toml
-            constraints.txt
-      - name: Install
-        run: python -m pip install -e ".[dev]" -c constraints.txt
-      - name: Test role and database
-        run: |
-          psql -c "CREATE ROLE stacks_test LOGIN NOSUPERUSER PASSWORD 'ci-only'"
-          psql -c "CREATE DATABASE stacks_test OWNER stacks_test"
-      - name: Postgres half of the dual-dialect suite
-        run: python -m pytest -q -k postgres
-
-  # The hosted web app. Its API types come from the web edition's two specs
-  # (dumped without a server), so this job installs the Postgres driver the
-  # edition imports.
-  web-app:
-    name: Web app
-    runs-on: ubuntu-22.04
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-          cache: pip
-          cache-dependency-path: |
-            pyproject.toml
-            constraints.txt
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: package-lock.json
-      - name: Install
-        run: |
-          python -m pip install -e ".[web]" -c constraints.txt
-          npm ci
-      - name: API types
-        run: |
-          python -m scripts.dump_openapi --edition web
-          npm run gen:api --prefix apps/web
-      - name: svelte-check
-        run: npm run check --prefix apps/web
-      - name: Session, limits and study behavior
-        run: npm test --prefix apps/web
-      - name: Build
-        run: npm run build --prefix apps/web
-      # Routing in a real browser against the built app, with the API mocked
-      # (apps/web/e2e): deep links, same-page links, the palette, Back/Forward.
-      - name: Browser routing tests
-        working-directory: apps/web
-        run: |
-          npx playwright install --with-deps chromium
-          npm run test:e2e
 
   encoder-parity:
     name: Encoder ONNX ↔ torch parity
