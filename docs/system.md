@@ -1192,10 +1192,14 @@ encryption key there, and prints email links to the console.
 and lockfile, Rust package and Cargo.lock. `tests/test_version.py` verifies the
 manifests agree and the changelog has the version.
 
-CI runs Python tests, Ruff, mypy, generated API types, Svelte diagnostics, the
-Office.js type and logic checks, the production frontend build, and Rust clippy
-on Windows x64, Apple Silicon macOS, and Linux x64. Version tags trigger native
-build jobs and attach each platform's installers to the same release.
+CI on every push and pull request runs the shared core and the web edition's
+checks on Linux x64: Python tests, Ruff, mypy, Postgres, the web app. A
+version tag runs the full gate (adding the desktop's API types, Svelte
+diagnostics, Office.js checks, frontend build and Rust clippy) on Windows x64,
+Apple Silicon macOS and Linux x64, then builds each system's installers into
+one draft release with signed update files and `latest.json`. Installed copies
+check the newest published release and update themselves
+(`src-tauri/src/updater.rs`, docs/desktop-updates.md).
 
 ## 12. Adaptive practice and student memory
 

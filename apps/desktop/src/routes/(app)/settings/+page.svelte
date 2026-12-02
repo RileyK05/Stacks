@@ -17,6 +17,7 @@
   import AccountCard from '$lib/components/settings/AccountCard.svelte';
   import CanvasCard from '$lib/components/settings/CanvasCard.svelte';
   import EncodersCard from '$lib/components/settings/EncodersCard.svelte';
+  import UpdatesCard from '$lib/components/settings/UpdatesCard.svelte';
   import { toast } from '$lib/stores/toast.svelte';
   import { formatBytes } from '@stacks/ui/format';
 
@@ -223,6 +224,7 @@
     <CanvasCard />
     <OfficeCard />
     <BackupsCard />
+    <UpdatesCard version={appVersion} />
 
     {#if appVersion}
       <p class="text-center text-xs text-subtle">

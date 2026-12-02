@@ -4,6 +4,7 @@ mod canvas;
 mod companion;
 mod exports;
 mod library;
+mod updater;
 
 use tauri::{Manager, WindowEvent};
 
@@ -23,6 +24,8 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
+        // Signed updates from GitHub releases (updater.rs).
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let state = match Backend::spawn(app.handle()) {
                 Ok(backend) => BackendState::Running(std::sync::Arc::new(backend)),
@@ -50,7 +53,9 @@ pub fn run() {
             companion::show_library,
             library::activate_backup,
             library::restart_backend,
-            exports::save_export
+            exports::save_export,
+            updater::update_check,
+            updater::update_install
         ])
         .on_window_event(|window, event| {
             if window.label() == "main" {

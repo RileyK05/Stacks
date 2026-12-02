@@ -1,4 +1,10 @@
 # The gate: every push and pull request must pass these before it counts.
+#
+# A push or pull request runs the checks the shared core and the web edition
+# need, on Linux only: the web edition ships from main (the server deploys
+# itself, docs/deploy-vps.md). The desktop app ships only when a version is
+# released, so its shell checks and the Windows and macOS runs happen then:
+# release.yml calls this with all_platforms, or tick it on a manual run.
 name: CI
 
 on:
@@ -6,7 +12,17 @@ on:
     branches: [main]
   pull_request:
   workflow_call:
+    inputs:
+      all_platforms:
+        description: Also run on Windows and macOS, and check the desktop shell
+        type: boolean
+        default: false
   workflow_dispatch:
+    inputs:
+      all_platforms:
+        description: Also run on Windows and macOS, and check the desktop shell
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -42,14 +58,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
+      # Linux on every push; Windows and macOS when a release asks for them.
       matrix:
-        include:
-          - name: Windows x64
-            os: windows-latest
-          - name: macOS arm64
-            os: macos-15
-          - name: Linux x64
-            os: ubuntu-22.04
+        include: ${{ fromJSON(inputs.all_platforms && '[{"name":"Windows x64","os":"windows-latest"},{"name":"macOS arm64","os":"macos-15"},{"name":"Linux x64","os":"ubuntu-22.04"}]' || '[{"name":"Linux x64","os":"ubuntu-22.04"}]') }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -187,8 +198,11 @@ jobs:
       - name: Parity
         run: python -m scripts.check_encoders
 
+  # The desktop app's frontend, Office add-in and Tauri shell: only for a
+  # release (or a manual run with all_platforms), on all three systems.
   frontend:
     name: Frontend and shell / ${{ matrix.name }}
+    if: inputs.all_platforms
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false

@@ -14,6 +14,8 @@
   import { currentTheme, toggleTheme } from '$lib/stores/theme.svelte';
   import { toast } from '$lib/stores/toast.svelte';
   import { showCompanion } from '$lib/utils/companion';
+  import UpdateBanner from '$lib/components/UpdateBanner.svelte';
+  import { updates } from '$lib/stores/updates.svelte';
 
   let { children } = $props();
 
@@ -41,12 +43,15 @@
 
   onMount(() => {
     dock.restore();
+    // A quiet update check once the library has settled (if it's on and due).
+    const updateCheck = setTimeout(() => void updates.autoCheck(), 8000);
     // `selectionchange` alone can miss the end of a multi-click selection,
     // so the end of a drag or a shift+arrow also reads it.
     const track = () => dock.trackSelection();
     const events = ['selectionchange', 'mouseup', 'keyup'] as const;
     for (const name of events) document.addEventListener(name, track);
     return () => {
+      clearTimeout(updateCheck);
       for (const name of events) document.removeEventListener(name, track);
     };
   });
@@ -315,6 +320,7 @@
     >
       <!-- Re-create the page when its address changes (path, or a navigation
            to another query), so state from one course never leaks into another. -->
+      <UpdateBanner />
       {#key `${page.url.pathname}#${visit}`}
         {@render children()}
       {/key}

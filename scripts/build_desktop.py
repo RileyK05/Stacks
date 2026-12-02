@@ -1,6 +1,6 @@
 """Build the Stacks installer.
 
-    .venv/Scripts/python -m scripts.build_desktop [--skip-backend]
+    .venv/Scripts/python -m scripts.build_desktop [--skip-backend] [--collect DIR]
 
 1. bundles the Python backend (src/backend/serve.py), its configs, SQL and
    the Office add-in's pane files into one folder with PyInstaller, placed
@@ -10,6 +10,13 @@
    apps/desktop/src-tauri/target/release/bundle/.
 
 PyInstaller cannot cross-compile, so each OS builds its own installers.
+
+With TAURI_SIGNING_PRIVATE_KEY set (the release workflow sets it from a
+secret; docs/desktop-updates.md), `tauri build` also makes the signed files
+installed copies update themselves from (UPDATER), and the build fails if
+any is missing. Without it the installers are built unsigned, with no update
+files: fine for trying a build locally. `--collect DIR` copies everything to
+publish into DIR under the names the release and latest.json use.
 
 Needs the `desktop` extra (PyInstaller), Node.js, and a Rust toolchain.
 Model files and the llama.cpp runtime are NOT bundled: the user downloads
@@ -38,6 +45,24 @@ BUNDLES: dict[str, dict[str, str]] = {
     "darwin": {"dmg": ".dmg"},
     "linux": {"appimage": ".AppImage", "deb": ".deb"},
 }
+
+
+# The file each OS's installed app updates from, found under the bundle
+# folder, and signed next to it as <file>.sig. Windows and Linux update from
+# the installer itself; macOS from a tarball of the app (the .dmg can't be
+# applied in place). The .deb can't update itself: those users reinstall.
+UPDATER: dict[str, str] = {
+    "win32": "nsis/*-setup.exe",
+    "darwin": "macos/*.app.tar.gz",
+    "linux": "appimage/*.AppImage",
+}
+
+# Tauri merges this over tauri.conf.json when the key is present.
+UPDATER_CONFIG = '{"bundle": {"createUpdaterArtifacts": true}}'
+
+
+def signing_enabled() -> bool:
+    return bool(os.environ.get("TAURI_SIGNING_PRIVATE_KEY", "").strip())
 
 
 def _bundles() -> dict[str, str]:
@@ -143,6 +168,11 @@ def build_installer() -> list[Path]:
     bundle = SHELL / "target" / "release" / "bundle"
     if bundle.exists():
         shutil.rmtree(bundle)
+    configs = ["--config", str(BUNDLE_CONFIG)]
+    if signing_enabled():
+        configs += ["--config", UPDATER_CONFIG]
+        # A key made without a password still needs the variable present.
+        os.environ.setdefault("TAURI_SIGNING_PRIVATE_KEY_PASSWORD", "")
     subprocess.run(
         [
             npm,
@@ -150,8 +180,7 @@ def build_installer() -> list[Path]:
             "tauri",
             "--",
             "build",
-            "--config",
-            str(BUNDLE_CONFIG),
+            *configs,
             "--bundles",
             ",".join(bundles),
             "--",
@@ -171,6 +200,44 @@ def build_installer() -> list[Path]:
     return installers
 
 
+def updater_files() -> list[Path]:
+    """The signed update file for this OS and its signature."""
+    bundle = SHELL / "target" / "release" / "bundle"
+    found = sorted(bundle.glob(UPDATER[sys.platform]))
+    if len(found) != 1:
+        raise SystemExit(
+            f"Tauri must produce exactly one update file ({UPDATER[sys.platform]}); "
+            f"found {len(found)}"
+        )
+    signature = found[0].with_name(found[0].name + ".sig")
+    if not signature.is_file():
+        raise SystemExit(f"the update file isn't signed: no {signature.name}")
+    return [found[0], signature]
+
+
+def collect(installers: list[Path], updater: list[Path], out: Path) -> list[Path]:
+    """Copy what a release publishes into `out`.
+
+    The macOS update tarball comes out as plain `Stacks.app.tar.gz`; it's
+    renamed after the .dmg (`Stacks_X.Y.Z_aarch64.app.tar.gz`) so a release
+    holds each version's files under their own names.
+    """
+    out.mkdir(parents=True, exist_ok=True)
+    names: dict[Path, str] = {path: path.name for path in installers + updater}
+    dmg = next((p for p in installers if p.suffix == ".dmg"), None)
+    if dmg is not None:
+        for path in updater:
+            if ".app.tar.gz" in path.name:
+                tail = path.name[path.name.index(".app.tar.gz") :]
+                names[path] = dmg.name.removesuffix(".dmg") + tail
+    copied = []
+    for path, name in names.items():
+        target = out / name
+        shutil.copy2(path, target)
+        copied.append(target)
+    return copied
+
+
 def _size(path: Path) -> str:
     total = (
         sum(f.stat().st_size for f in path.rglob("*") if f.is_file())
@@ -187,6 +254,12 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="reuse the backend already in src-tauri/backend/",
     )
+    parser.add_argument(
+        "--collect",
+        type=Path,
+        metavar="DIR",
+        help="copy the installers and update files to publish into DIR",
+    )
     args = parser.parse_args(argv)
     if args.skip_backend:
         backend = SHELL / "backend"
@@ -200,8 +273,18 @@ def main(argv: list[str] | None = None) -> int:
     else:
         backend = build_backend()
     print(f"backend: {backend} ({_size(backend)})")
-    for installer in build_installer():
+    installers = build_installer()
+    for installer in installers:
         print(f"installer: {installer} ({_size(installer)})")
+    updater: list[Path] = []
+    if signing_enabled():
+        updater = updater_files()
+        print(f"update file: {updater[0]} (signed)")
+    else:
+        print("no TAURI_SIGNING_PRIVATE_KEY: unsigned build, no update files")
+    if args.collect is not None:
+        for path in collect(installers, updater, args.collect):
+            print(f"collected: {path}")
     return 0
 
 

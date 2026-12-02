@@ -6,6 +6,11 @@ All notable changes to Stacks. Versions follow [semantic versioning](https://sem
 ## Unreleased
 
 ### Added
+- The desktop app updates itself: when a new version is out, a banner
+  offers to restart into it, and Settings → Updates checks on request.
+  Updates are signed and checked before installing; automatic checks (on by
+  default) can be turned off. Copies of 0.3.1 and earlier need this version
+  installed by hand once.
 - A web edition over the same core (in development): accounts with email
   confirmation and password reset, plan-based Stacks credits with weekly
   budgets and a global circuit breaker, own provider keys, cloud storage

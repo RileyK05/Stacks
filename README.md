@@ -114,10 +114,12 @@ npm run check
 npm test
 ```
 
-GitHub Actions runs these gates on every push and pull request. A release uses
-`scripts.set_version`, a matching `vX.Y.Z` tag, and two workflows: Release
-(Windows) and Release (macOS, Linux). Each builds its installers on its own OS
-and attaches them to one draft release for review.
+GitHub Actions runs the shared-core and web checks on Linux for every push and
+pull request. The desktop checks on Windows, macOS and Linux run when a version
+is released: `scripts.set_version`, a matching `vX.Y.Z` tag, and the Release
+workflow, which builds every system's installers into one draft release for
+review. Installed copies update themselves from published releases; see
+[docs/desktop-updates.md](docs/desktop-updates.md).
 
 ### The web edition and accounts (in development)
 
@@ -145,6 +147,7 @@ desktop app works exactly as before without an account.
 - [apps/desktop/README.md](apps/desktop/README.md): frontend and Tauri shell
 - [apps/web/README.md](apps/web/README.md): the hosted web app
 - [docs/deploy-vps.md](docs/deploy-vps.md): how webstacks.app runs (one Ubuntu server, deploys itself from `main`)
+- [docs/desktop-updates.md](docs/desktop-updates.md): releasing a desktop version, and how installed copies update themselves
 
 ## License
 
